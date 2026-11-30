@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 from nightshift.config import RunConfig
-from nightshift.git import current_branch, run_git
+from nightshift.git import content_changed, current_branch, run_git
 from nightshift.progress import read_progress
 from nightshift.supervise import supervisor_lock_held
 
@@ -18,8 +18,9 @@ def run_finish(config: RunConfig) -> int:
     """Drop PROGRESS-<name>.md once every item is done or blocked; refuse while the run is still live.
 
     The refusals, in order: a live supervisor holds the repo lock, an item is not ticked or blocked,
-    tracked files have uncommitted changes, and (when branch is set) the repo is on another branch.
-    A missing progress file means finish already ran; that prints a note and exits 0 without a commit.
+    tracked files have uncommitted changes (line-ending-only changes do not count), and (when branch is set)
+    the repo is on another branch. A missing progress file means finish already ran; that prints a note and
+    exits 0 without a commit.
     """
     path = progress_path(config)
     if not path.is_file():
@@ -39,7 +40,8 @@ def run_finish(config: RunConfig) -> int:
     if status.returncode != 0:
         print(f"git status failed: {status.stderr.strip()}", file=sys.stderr)
         return 1
-    dirty = [line for line in status.stdout.splitlines() if line[:2] != "??"]
+    paths = [line[3:].strip() for line in status.stdout.splitlines() if len(line) >= 4 and not line.startswith("??")]
+    dirty = content_changed(config.repo, paths)
     if dirty:
         print("the repo has uncommitted changes to tracked files; refusing to finish", file=sys.stderr)
         return 1
