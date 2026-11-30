@@ -264,12 +264,18 @@ def filter_idle_fingerprint(fp: str, ignore: list[str]) -> str:
     return head + "\n" + "".join(line + "\n" for line in kept)
 
 
-def uncommitted_paths(repo: Path, ignore: tuple[str, ...] = ()) -> list[str]:
+def uncommitted_paths(
+    repo: Path,
+    ignore: tuple[str, ...] = (),
+    log: Callable[[str], None] = _log,
+) -> list[str]:
     """Return repo-relative paths with uncommitted changes to tracked files.
 
     Untracked lines (??) do not count and git that cannot answer counts as clean, so a directory
     that is not a repository never blocks the finish check. Paths in ignore are skipped; the
-    supervisor passes its progress file because the agent edits it after every item.
+    supervisor passes its progress file because the agent edits it after every item. A change whose
+    only difference from HEAD is line endings does not count either (git.content_changed decides);
+    when some path was dropped for that reason, one log line names up to three of them.
     """
     try:
         # --no-optional-locks: this status must never take the index lock an agent commit needs
@@ -278,14 +284,19 @@ def uncommitted_paths(repo: Path, ignore: tuple[str, ...] = ()) -> list[str]:
         return []
     if result.returncode != 0:
         return []
-    paths: list[str] = []
+    candidates: list[str] = []
     for line in result.stdout.splitlines():
         if len(line) < 4 or line.startswith("??"):
             continue
         path = line[3:].strip()
         if path not in ignore:
-            paths.append(path)
-    return paths
+            candidates.append(path)
+    changed = git.content_changed(repo, candidates)
+    kept = set(changed)
+    ignored = [path for path in candidates if path not in kept]
+    if ignored:
+        log("ignored line-ending-only changes: " + "; ".join(ignored[:3]))
+    return changed
 
 
 def supervise(
@@ -480,7 +491,7 @@ def supervise(
             if progress.finished:
                 # A run that ends with work outside any commit looks done and is not, so one more
                 # session gets to commit it before the supervisor gives up on the tree.
-                dirty = uncommitted_paths(config.repo, ignore=(progress_path.name,))
+                dirty = uncommitted_paths(config.repo, ignore=(progress_path.name,), log=_log_with_events)
                 if not dirty:
                     return 0
                 _log_with_events(
@@ -502,7 +513,7 @@ def supervise(
                     status = _status()
                     if status is False or (status is None and _status_gave_up()):
                         break
-                dirty = uncommitted_paths(config.repo, ignore=(progress_path.name,))
+                dirty = uncommitted_paths(config.repo, ignore=(progress_path.name,), log=_log_with_events)
                 if not dirty:
                     return 0
                 _log_with_events("still uncommitted after one more session; a human should look")

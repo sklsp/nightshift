@@ -68,6 +68,42 @@ def fingerprint(repo: Path) -> str | None:
     return f"{head.stdout.strip()}\n{status.stdout}"
 
 
+def content_changed(repo: Path, paths: list[str]) -> list[str]:
+    """Return the given repo-relative paths whose working-tree content differs from HEAD by more than line endings.
+
+    One `git diff --ignore-cr-at-eol --name-only HEAD` decides for modified tracked files (a file rewritten with
+    other line endings only is not named, so it does not count); untracked (??), added, deleted and renamed paths
+    always count because a diff against HEAD cannot show them. A git that cannot answer returns every path given
+    (the safe side).
+    """
+    if not paths:
+        return []
+    try:
+        # --no-optional-locks: this check must never take the index lock an agent commit needs
+        status = run_git(repo, "--no-optional-locks", "status", "--porcelain")
+        diff = run_git(
+            repo,
+            "--no-optional-locks",
+            "diff",
+            "--ignore-cr-at-eol",
+            "--name-only",
+            "HEAD",
+            "--",
+            *paths,
+        )
+    except OSError:
+        return list(paths)
+    if status.returncode != 0 or diff.returncode != 0:
+        return list(paths)
+    always_count: set[str] = set()
+    for line in status.stdout.splitlines():
+        # A, D and R mark a path that is not (only) modified against HEAD; ?? never reaches the diff at all.
+        if len(line) >= 4 and ("A" in line[:2] or "D" in line[:2] or "R" in line[:2] or line.startswith("??")):
+            always_count.add(line[3:].strip())
+    changed = {name.strip() for name in diff.stdout.splitlines()}
+    return [path for path in paths if path in always_count or path in changed]
+
+
 def commit_log(repo: Path, base: str | None = None, tip: str = "HEAD") -> list[tuple[str, int, str]]:
     """Return (hash, unix time, subject), newest first, of the commits reachable from tip (after base if given)."""
     try:

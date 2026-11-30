@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from nightshift.git import commit_log, current_branch, fingerprint, git_dir, run_git
+from nightshift.git import commit_log, content_changed, current_branch, fingerprint, git_dir, run_git
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git not on PATH")
 
@@ -61,6 +61,36 @@ def test_fingerprint_changes_after_edit_and_commit(tmp_path: Path, git_template:
     new_head = _git(repo, "rev-parse", "HEAD")
     after_commit = fingerprint(repo)
     assert after_commit == f"{new_head}\n"
+
+
+def _repo_with_lf_file(tmp_path: Path, template: Path) -> Path:
+    """A repo with one committed file whose bytes are exactly b"one\\ntwo\\n", on every platform."""
+    repo = tmp_path / "repo"
+    shutil.copytree(template, repo)
+    (repo / "file.txt").write_bytes(b"one\ntwo\n")
+    _git(repo, "add", "file.txt")
+    _git(repo, "commit", "-q", "-m", "root: initial import")
+    return repo
+
+
+def test_content_changed_ignores_line_endings_only(tmp_path: Path, git_template: Path) -> None:
+    repo = _repo_with_lf_file(tmp_path, git_template)
+    (repo / "file.txt").write_bytes(b"one\r\ntwo\r\n")  # same words, CRLF endings only
+    assert content_changed(repo, ["file.txt"]) == []
+    (repo / "file.txt").write_bytes(b"one\ntwo\nthree\n")  # a real content change counts again
+    assert content_changed(repo, ["file.txt"]) == ["file.txt"]
+
+
+def test_content_changed_counts_an_untracked_file(tmp_path: Path, git_template: Path) -> None:
+    repo = _repo_with_lf_file(tmp_path, git_template)
+    (repo / "stray.txt").write_bytes(b"new\n")  # untracked files always count
+    assert content_changed(repo, ["stray.txt"]) == ["stray.txt"]
+
+
+def test_content_changed_returns_every_path_when_git_fails(tmp_path: Path) -> None:
+    folder = tmp_path / "plain"
+    folder.mkdir()
+    assert content_changed(folder, ["a.txt", "b.txt"]) == ["a.txt", "b.txt"]
 
 
 def test_commit_log_keeps_a_commit_with_an_empty_subject(tmp_path: Path, git_template: Path) -> None:

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## [0.31.1] - 2026-11-30
+
+- supervise, finish: a tracked file whose only change against HEAD is its line endings (CRLF vs LF) no longer counts as uncommitted; the supervisor logs "ignored line-ending-only changes: ..." instead of asking a human to look
+
 ## [0.31.0] - 2026-11-24
 
 - config: an agent.stop that uses {session} now needs agent.session_pattern set in run.toml; load_config names both keys when one is missing

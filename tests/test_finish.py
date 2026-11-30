@@ -150,6 +150,17 @@ def test_untracked_files_do_not_block_finish(tmp_path: Path, git_template: Path)
     assert not (repo / "PROGRESS-fin.md").exists()
 
 
+def test_finish_ignores_line_ending_only_changes(tmp_path: Path, git_template: Path) -> None:
+    repo = _make_repo(tmp_path, git_template)
+    (repo / "file.txt").write_bytes(b"one\ntwo\n")  # known LF bytes, committed below
+    _git(repo, "add", "file.txt")
+    _git(repo, "commit", "-q", "-m", "M1: set known line endings")
+    (repo / "file.txt").write_bytes(b"one\r\ntwo\r\n")  # CRLF endings only
+
+    assert run_finish(_config(tmp_path)) == 0
+    assert not (repo / "PROGRESS-fin.md").exists()
+
+
 def test_finish_refuses_on_the_wrong_branch(
     tmp_path: Path, git_template: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -1468,6 +1468,36 @@ def _git_commit(repo: Path, file_name: str, text: str, message: str) -> tuple[st
     return short_hash, int(unix_time)
 
 
+def _commit_bytes(repo: Path, file_name: str, data: bytes, message: str) -> None:
+    """Commit one file with exact bytes so its line endings are the same on every platform."""
+    (repo / file_name).write_bytes(data)
+    env = dict(
+        os.environ,
+        GIT_AUTHOR_NAME="nightshift test",
+        GIT_AUTHOR_EMAIL="test@nightshift.local",
+        GIT_COMMITTER_NAME="nightshift test",
+        GIT_COMMITTER_EMAIL="test@nightshift.local",
+    )
+    subprocess.run(
+        ["git", "add", file_name],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        env=env,
+    )
+    subprocess.run(
+        ["git", "commit", "-q", "-m", message],
+        cwd=repo,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+    )
+
+
 def test_newly_ticked_items_record_their_commits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     config, run_dir = _setup(tmp_path, _UNTICKED, max_sessions=5)
     _git_init(config.repo)
@@ -1789,6 +1819,32 @@ def test_uncommitted_paths_skips_ignored_paths_and_non_repos(tmp_path: Path) -> 
     (plain / "a.txt").write_text("x", encoding="utf-8")
     # git cannot answer in a directory that is not a repository; the finish check must count it clean.
     assert uncommitted_paths(plain) == []
+
+
+def test_uncommitted_paths_ignores_line_ending_only_changes(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git_init(repo)
+    _commit_bytes(repo, "one.txt", b"one\ntwo\n", "T1: first item")
+    (repo / "one.txt").write_bytes(b"one\r\ntwo\r\n")  # same words, CRLF endings only
+    logs: list[str] = []
+    assert uncommitted_paths(repo, log=logs.append) == []
+    assert logs == ["ignored line-ending-only changes: one.txt"]
+    (repo / "one.txt").write_bytes(b"one\ntwo\nthree\n")  # a real content change counts again
+    assert uncommitted_paths(repo, log=logs.append) == ["one.txt"]
+
+
+def test_uncommitted_paths_logs_at_most_three_ignored_names(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git_init(repo)
+    for name in ("a.txt", "b.txt", "c.txt", "d.txt"):
+        _commit_bytes(repo, name, b"one\ntwo\n", f"T1: add {name}")
+    for name in ("a.txt", "b.txt", "c.txt", "d.txt"):
+        (repo / name).write_bytes(b"one\r\ntwo\r\n")  # CRLF endings only
+    logs: list[str] = []
+    assert uncommitted_paths(repo, log=logs.append) == []
+    assert logs == ["ignored line-ending-only changes: a.txt; b.txt; c.txt"]
 
 
 def test_finished_clean_repo_returns_zero_at_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
