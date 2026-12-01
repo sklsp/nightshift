@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## [0.31.2] - 2026-12-01
+
+- supervise: a progress file that is briefly missing (the agent in the middle of a git operation) no longer crashes the supervisor when the item limit tries to block an item; it logs "could not block ..." once and tries again on the next poll
+- supervise, unblock: the progress file is written atomically (temp file, then replace), so a crash cannot leave it truncated
+
 ## [0.31.1] - 2026-11-30
 
 - supervise, finish: a tracked file whose only change against HEAD is its line endings (CRLF vs LF) no longer counts as uncommitted; the supervisor logs "ignored line-ending-only changes: ..." instead of asking a human to look

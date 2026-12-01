@@ -183,7 +183,7 @@ def test_version_flag_prints_version_and_exits_zero(capsys: pytest.CaptureFixtur
     with pytest.raises(SystemExit) as excinfo:
         main(["--version"])
     assert excinfo.value.code == 0
-    assert "nightshift 0.31.1" in capsys.readouterr().out
+    assert "nightshift 0.31.2" in capsys.readouterr().out
 
 
 def test_gate_start_and_wait_via_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -826,8 +826,11 @@ def test_unblock_missing_progress_file(tmp_path: Path, capsys: pytest.CaptureFix
     (repo / "PROGRESS-st.md").unlink()
 
     assert main(["unblock", str(run_dir), "N2"]) == 1
-    err = capsys.readouterr().err
-    assert "PROGRESS-st.md is missing" in err
+    captured = capsys.readouterr()
+    # One line of error and nothing else: no traceback, nothing on stdout.
+    assert len(captured.err.splitlines()) == 1
+    assert "PROGRESS-st.md is missing" in captured.err
+    assert captured.out == ""
 
 
 def test_unblock_item_not_on_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

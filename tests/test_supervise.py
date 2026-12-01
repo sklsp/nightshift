@@ -1713,6 +1713,71 @@ def test_unmark_item_blocked_missing_item_returns_none(tmp_path: Path) -> None:
     assert progress_file.read_text(encoding="utf-8").splitlines() == _UNTICKED.splitlines()
 
 
+def test_mark_item_blocked_missing_file_returns_false_and_creates_nothing(tmp_path: Path) -> None:
+    progress_file = tmp_path / "PROGRESS-T.md"
+    assert mark_item_blocked(progress_file, "T", 1) is False
+    # A missing file must not be created by the attempt, and no temp file may be left behind.
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_mark_item_blocked_normal_file_returns_true_and_writes_the_marker(tmp_path: Path) -> None:
+    progress_file = tmp_path / "PROGRESS-T.md"
+    progress_file.write_text(_UNTICKED, encoding="utf-8")
+    assert mark_item_blocked(progress_file, "T", 1) is True
+    lines = progress_file.read_text(encoding="utf-8").splitlines()
+    assert "- [ ] T1. first item BLOCKED" in lines
+    assert "- [ ] T2. second item" in lines
+
+
+def test_mark_and_unmark_leave_no_temp_file_behind(tmp_path: Path) -> None:
+    progress_file = tmp_path / "PROGRESS-T.md"
+    progress_file.write_text(_UNTICKED, encoding="utf-8")
+    mark_item_blocked(progress_file, "T", 1)
+    unmark_item_blocked(progress_file, "T", 1)
+    leftovers = [path for path in tmp_path.iterdir() if path.name != "PROGRESS-T.md"]
+    assert leftovers == []
+
+
+def test_item_limit_missing_progress_file_logs_once_and_blocks_when_it_comes_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config, run_dir = _setup(tmp_path, _UNTICKED, max_sessions=3, item_minutes=1)
+    clock = Clock()
+    calls = {"n": 0}
+    progress_file = config.repo / "PROGRESS-sup.md"
+
+    def fake_is_running(cfg: RunConfig, quiet: bool = False) -> bool:
+        # The agent keeps working on the first item. When the limit first fires (call 4) the
+        # progress file is missing; it comes back at call 6, two failed polls later.
+        calls["n"] += 1
+        if calls["n"] == 2:
+            progress_file.unlink()
+        elif calls["n"] == 6:
+            progress_file.write_text(_UNTICKED, encoding="utf-8")
+        return calls["n"] <= 7
+
+    monkeypatch.setattr(agent_module, "is_running", fake_is_running)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    stops: list[RunConfig] = []
+    monkeypatch.setattr(agent_module, "stop", lambda cfg: stops.append(cfg))
+
+    logs: list[str] = []
+    code = supervise(
+        config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append,
+        fingerprint=no_fingerprint, git_dir=no_git_dir
+    )
+
+    assert code == 1
+    # The missing file is reported once per item, not on every poll: the limit fires while the
+    # file is gone at two consecutive polls but only the first failure is logged.
+    assert logs.count("could not block T1: progress file missing; trying again next poll") == 1
+    # Once the file is back the limit blocks as usual, with exactly one stop call.
+    assert logs.count("item T1 blocked by the supervisor after 1 minutes") == 1
+    assert len(stops) == 1
+    lines = (config.repo / "PROGRESS-sup.md").read_text(encoding="utf-8").splitlines()
+    assert "- [ ] T1. first item BLOCKED" in lines
+
+
 
 
 def test_already_blocked_item_is_not_stopped_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
