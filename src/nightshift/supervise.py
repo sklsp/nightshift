@@ -77,19 +77,46 @@ def read_run_progress(progress_file: Path, prefix: str, run_dir: Path, log: Call
     return read_progress(progress_file, prefix)
 
 
-def mark_item_blocked(progress_file: Path, prefix: str, number: int) -> None:
+def _atomic_write(path: Path, text: str) -> None:
+    """Write text over path atomically: a temp file in the same folder, then replace it over the old name.
+
+    The final step is an atomic rename (os.replace under the hood), so a crash mid-write can never
+    leave a truncated progress file behind; on failure the temp file is removed.
+    """
+    tmp_path = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp_path.write_text(text, encoding="utf-8")
+        tmp_path.replace(path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp_path.unlink()
+        raise
+
+
+def mark_item_blocked(progress_file: Path, prefix: str, number: int) -> bool:
     """Append ' BLOCKED' to one item's unticked line in place, keeping the rest of the line.
 
     A line that already carries the marker is left alone so an item is never blocked twice.
+    Returns True when the file was written and False when it is missing or cannot be read or
+    written (OSError); it never raises for that, so a briefly missing progress file can never
+    kill the supervisor. The write is atomic: a temp file in the same folder is replaced over
+    the old name, so a crash can never leave a truncated progress file behind.
     """
-    lines = progress_file.read_text(encoding="utf-8").splitlines()
+    try:
+        lines = progress_file.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
     pattern = re.compile(rf"^- \[ \] {re.escape(prefix)}{number}\. .+$")
     for index, line in enumerate(lines):
         stripped = line.strip()
         if pattern.match(stripped) and not stripped.endswith(" BLOCKED"):
             lines[index] = f"{stripped} BLOCKED"
             break
-    progress_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    try:
+        _atomic_write(progress_file, "\n".join(lines) + "\n")
+    except OSError:
+        return False
+    return True
 
 
 def unmark_item_blocked(progress_file: Path, prefix: str, number: int) -> str | None:
@@ -97,6 +124,8 @@ def unmark_item_blocked(progress_file: Path, prefix: str, number: int) -> str | 
 
     The inverse of mark_item_blocked: a line without the marker (or no such line at all) is left
     untouched on disk and returns None, so an unblocked or missing item changes nothing.
+    The write is atomic: a temp file in the same folder is replaced over the old name, so a crash
+    can never leave a truncated progress file behind.
     """
     lines = progress_file.read_text(encoding="utf-8").splitlines()
     pattern = re.compile(rf"^- \[ \] {re.escape(prefix)}{number}\. .+$")
@@ -104,7 +133,7 @@ def unmark_item_blocked(progress_file: Path, prefix: str, number: int) -> str | 
         stripped = line.strip()
         if pattern.match(stripped) and stripped.endswith(" BLOCKED"):
             lines[index] = stripped[: -len(" BLOCKED")]
-            progress_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            _atomic_write(progress_file, "\n".join(lines) + "\n")
             return lines[index]
     return None
 
@@ -352,6 +381,7 @@ def supervise(
         next_item_seen: int | None = None
         next_since = 0.0
         blocked_items: set[int] = set()
+        mark_failures_logged: set[int] = set()
 
         def _status() -> bool | None:
             """Poll the agent once, at most every poll_seconds; log unknown streak boundaries."""
@@ -382,6 +412,9 @@ def supervise(
 
             The clock restarts whenever the progress file's next item changes, so an agent that
             finishes one item gets a fresh window on the next; 0 disables the limit entirely.
+            When mark_item_blocked returns False (progress file missing or unwritable) the item is
+            not blocked and the agent keeps running: one log line per item says so and the next
+            poll tries again, so a briefly missing progress file never kills the supervisor.
             """
             nonlocal next_item_seen, next_since
             if config.item_minutes <= 0:
@@ -394,12 +427,17 @@ def supervise(
             if number is None or number in blocked_items:
                 return
             if now() - next_since >= config.item_minutes * 60:
-                mark_item_blocked(progress_path, config.prefix, number)
-                blocked_items.add(number)
-                _log_with_events(
-                    f"item {config.prefix}{number} blocked by the supervisor after {config.item_minutes} minutes"
-                )
-                agent.stop(config)
+                if mark_item_blocked(progress_path, config.prefix, number):
+                    blocked_items.add(number)
+                    _log_with_events(
+                        f"item {config.prefix}{number} blocked by the supervisor after {config.item_minutes} minutes"
+                    )
+                    agent.stop(config)
+                elif number not in mark_failures_logged:
+                    mark_failures_logged.add(number)
+                    _log_with_events(
+                        f"could not block {config.prefix}{number}: progress file missing; trying again next poll"
+                    )
 
         for session in range(1, config.max_sessions + 1):
             if _status_gave_up():

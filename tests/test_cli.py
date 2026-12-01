@@ -826,8 +826,11 @@ def test_unblock_missing_progress_file(tmp_path: Path, capsys: pytest.CaptureFix
     (repo / "PROGRESS-st.md").unlink()
 
     assert main(["unblock", str(run_dir), "N2"]) == 1
-    err = capsys.readouterr().err
-    assert "PROGRESS-st.md is missing" in err
+    captured = capsys.readouterr()
+    # One line of error and nothing else: no traceback, nothing on stdout.
+    assert len(captured.err.splitlines()) == 1
+    assert "PROGRESS-st.md is missing" in captured.err
+    assert captured.out == ""
 
 
 def test_unblock_item_not_on_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
