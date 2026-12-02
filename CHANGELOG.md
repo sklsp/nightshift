@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## [0.31.3] - 2026-12-02
+
+- supervise: every exit logs one final "supervisor stops: <reason>" line; an unexpected exception is logged as "supervisor stops: crashed: ..." with its traceback and re-raised
+- supervise: before an unfinished exit the agent is checked once more: a fatal exit stops a still-running session (or warns when no stop is configured), any other exit waits until the session ends, so no agent is left running behind the supervisor
+
 ## [0.31.2] - 2026-12-01
 
 - supervise: a progress file that is briefly missing (the agent in the middle of a git operation) no longer crashes the supervisor when the item limit tries to block an item; it logs "could not block ..." once and tries again on the next poll
