@@ -1,1 +1,0 @@
-- [x] E1. the launch command's own output goes to a file, the log gets one plain line (425 passed in 65.35s)
