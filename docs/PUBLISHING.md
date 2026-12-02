@@ -4,7 +4,7 @@ Before you flip this repository public, check the following. This commit removed
 
 ## What was cleaned in this commit
 
-- The names of other private projects in README.md, CHANGELOG.md and docs/LESSONS.md are now "project A" and "project B".
+- The names of other private projects in README.md, CHANGELOG.md and docs/LESSONS.md are now "project B" (Iris is public and keeps its name).
 - The dummy git identity email in tests/test_supervise.py is now an example.com address.
 - New test that fails when a tracked file holds a drive path with a user name, an email outside the allow-list (example.com, example.org, noreply) or a key-like string: tests/test_no_personal_data.py.
 
