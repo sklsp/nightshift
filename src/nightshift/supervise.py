@@ -15,6 +15,12 @@ Every logged line is also appended to .gate/supervise.jsonl with a timestamp,
 so a run stays readable after the fact. When an item gets ticked, its commit
 (short hash and unix time) is recorded as an event of its own, so the run's
 commits stay known even when git no longer shows them as a separate range.
+
+Every exit ends with exactly one "supervisor stops:" line naming the reason.
+An unfinished exit checks the agent once more first: a fatal exit (launch
+failures exhausted or an unexpected crash) stops a still-running session or
+warns that it may keep running, and any other unfinished exit keeps polling
+until the agent stops so no session is left behind.
 """
 
 import contextlib
@@ -26,6 +32,7 @@ import re
 import shutil
 import sys
 import time
+import traceback
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -328,6 +335,17 @@ def uncommitted_paths(
     return changed
 
 
+def _lock_holder_pid(lock_path: Path) -> int | None:
+    """Return the pid stored in a lock file, or None when it is missing or unreadable."""
+    try:
+        text = lock_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not text.isdigit():
+        return None
+    return int(text)
+
+
 def supervise(
     config: RunConfig,
     run_dir: Path,
@@ -362,211 +380,253 @@ def supervise(
             # The event log is only for reading the run afterwards; a broken .gate must never stop supervision.
             pass
 
-    if config.branch:
-        actual = git.current_branch(config.repo)
-        if actual != config.branch:
-            _log_with_events(f"repo is on branch {actual}, this run needs {config.branch}; refusing to start")
-            return 2
+    def _agent_running() -> bool:
+        """One direct status check without poll bookkeeping; an unknown answer counts as not running."""
+        return agent.is_running(config, quiet=True) is True
 
-    lock_path = _lock_path(config.repo, git_dir)
-    if lock_path is not None and not _take_lock(lock_path, run_dir, _log_with_events, alive):
-        return 2
-    try:
-        last_poll = now() - config.poll_seconds  # allow an immediate first check
-        empty_streak = 0
-        launch_failures = 0
-        last_done = 0
-        unknown_streak = 0
-        recorded_items: set[int] = set()
-        next_item_seen: int | None = None
-        next_since = 0.0
-        blocked_items: set[int] = set()
-        mark_failures_logged: set[int] = set()
+    def _wait_for_agent_to_stop() -> None:
+        """Keep checking until the agent stops; used when giving up without killing its session."""
+        while _agent_running():
+            sleep(config.poll_seconds)
 
-        def _status() -> bool | None:
-            """Poll the agent once, at most every poll_seconds; log unknown streak boundaries."""
-            nonlocal last_poll, unknown_streak
-            wait_for = config.poll_seconds - (now() - last_poll)
-            if wait_for > 0:
-                sleep(wait_for)
-            last_poll = now()
-            _refresh_progress_copy(progress_path, run_dir)
-            status = agent.is_running(config, quiet=unknown_streak > 0)
-            if status is None:
-                unknown_streak += 1
-                if unknown_streak == config.status_retry_polls:
-                    _log_with_events(
-                        f"agent status unknown for {config.status_retry_polls} polls; treating the session as ended"
-                    )
-            elif unknown_streak > 0:
-                _log_with_events(f"agent status readable again after {unknown_streak} failed polls")
-                unknown_streak = 0
-            return status
+    def _stop_leftover_agent() -> None:
+        """One more status check before a fatal exit; stop the running session or warn about it."""
+        output = agent.status_output(config, quiet=True)
+        if output is None or re.search(config.running_pattern, output) is None:
+            return
+        session = agent.session_id(config, output)
+        if config.stop:
+            agent.stop(config)
+            _log_with_events(f"stopped the agent session {session} before exiting")
+        else:
+            _log_with_events(f"agent may still be running: session {session}")
 
-        def _status_gave_up() -> bool:
-            """True when the unknown streak reached its cap and the session must end."""
-            return unknown_streak >= config.status_retry_polls
+    def _stop_supervising(code: int, reason: str, *, finished: bool = False, fatal: bool = False) -> int:
+        """Make sure no agent is left running, then log the one final 'supervisor stops:' line."""
+        if not finished:
+            if fatal:
+                _stop_leftover_agent()
+            else:
+                _wait_for_agent_to_stop()
+        _log_with_events(f"supervisor stops: {reason}")
+        return code
 
-        def _check_item_limit() -> None:
-            """Block the current item when it has been next for item_minutes without a commit.
+    def _run() -> int:
+        if config.branch:
+            actual = git.current_branch(config.repo)
+            if actual != config.branch:
+                return _stop_supervising(2, f"repo is on branch {actual}, this run needs {config.branch}")
 
-            The clock restarts whenever the progress file's next item changes, so an agent that
-            finishes one item gets a fresh window on the next; 0 disables the limit entirely.
-            When mark_item_blocked returns False (progress file missing or unwritable) the item is
-            not blocked and the agent keeps running: one log line per item says so and the next
-            poll tries again, so a briefly missing progress file never kills the supervisor.
-            """
-            nonlocal next_item_seen, next_since
-            if config.item_minutes <= 0:
-                return
-            progress = read_run_progress(progress_path, config.prefix, run_dir, _log_with_events)
-            number = progress.next_item
-            if number != next_item_seen:
-                next_item_seen = number
-                next_since = now()
-            if number is None or number in blocked_items:
-                return
-            if now() - next_since >= config.item_minutes * 60:
-                if mark_item_blocked(progress_path, config.prefix, number):
-                    blocked_items.add(number)
-                    _log_with_events(
-                        f"item {config.prefix}{number} blocked by the supervisor after {config.item_minutes} minutes"
-                    )
-                    agent.stop(config)
-                elif number not in mark_failures_logged:
-                    mark_failures_logged.add(number)
-                    _log_with_events(
-                        f"could not block {config.prefix}{number}: progress file missing; trying again next poll"
-                    )
+        lock_path = _lock_path(config.repo, git_dir)
+        if lock_path is not None and not _take_lock(lock_path, run_dir, _log_with_events, alive):
+            holder = _lock_holder_pid(lock_path)
+            reason = f"lock held by pid {holder}" if holder is not None else "lock held by another supervisor"
+            return _stop_supervising(2, reason)
+        try:
+            last_poll = now() - config.poll_seconds  # allow an immediate first check
+            empty_streak = 0
+            launch_failures = 0
+            last_done = 0
+            unknown_streak = 0
+            recorded_items: set[int] = set()
+            next_item_seen: int | None = None
+            next_since = 0.0
+            blocked_items: set[int] = set()
+            mark_failures_logged: set[int] = set()
 
-        for session in range(1, config.max_sessions + 1):
-            if _status_gave_up():
-                unknown_streak = 0  # the session that gave up has ended; the next one gets a fresh budget
-            status = _status()
-            while status is None and not _status_gave_up():
-                status = _status()
-            if status is False:
-                code = agent.launch(config, message)
-                if code not in config.launch_ok_codes:
-                    _log_with_events(f"agent launch exited with code {agent.format_exit_code(code)}")
-                started = False
-                for _poll in range(config.launch_grace_polls):
-                    grace_status = _status()
-                    if grace_status is True:
-                        started = True
-                        break
-                    if grace_status is None and _status_gave_up():
-                        break
-                if not started:
-                    # A fast agent can finish before any poll sees it running; when every item is
-                    # already done, "not running" means the session ended, not that the launch failed.
-                    finished_early = read_run_progress(progress_path, config.prefix, run_dir, _log_with_events).finished
-                    if not finished_early:
-                        _log_with_events("agent did not start")
-                        launch_failures += 1
-                        if launch_failures >= config.max_launch_failures:
-                            _log_with_events(
-                                f"agent cannot be launched after {launch_failures} tries; a human should look"
-                            )
-                            return 2
-                        sleep(min(config.launch_backoff_seconds * (2 ** (launch_failures - 1)), 900))
-                        continue
-                    _log_with_events("agent finished before any poll saw it running")
-                launch_failures = 0
-            last_fp = None
-            fp_since = now()
-            stuck_reported = False
-            while True:
-                status = _status()
-                if status is False or (status is None and _status_gave_up()):
-                    break
-                fp = fingerprint(config.repo)
-                if fp is not None:
-                    # scratch files must not reset the idle clock; tracked changes always count, whatever their name
-                    fp = filter_idle_fingerprint(fp, config.idle_ignore)
-                if fp is not None and fp != last_fp:
-                    quiet_seconds = now() - fp_since
-                    if last_fp is not None and quiet_seconds >= _CHANGE_QUIET_MINUTES * 60:
+            def _status() -> bool | None:
+                """Poll the agent once, at most every poll_seconds; log unknown streak boundaries."""
+                nonlocal last_poll, unknown_streak
+                wait_for = config.poll_seconds - (now() - last_poll)
+                if wait_for > 0:
+                    sleep(wait_for)
+                last_poll = now()
+                _refresh_progress_copy(progress_path, run_dir)
+                status = agent.is_running(config, quiet=unknown_streak > 0)
+                if status is None:
+                    unknown_streak += 1
+                    if unknown_streak == config.status_retry_polls:
                         _log_with_events(
-                            f"repo changed after {int(quiet_seconds // 60)} minutes quiet: "
-                            f"{describe_repo_change(last_fp, fp)}"
+                            f"agent status unknown for {config.status_retry_polls} polls; treating the session as ended"
                         )
-                    last_fp = fp
-                    fp_since = now()
-                    stuck_reported = False
-                if fp is not None and not stuck_reported and now() - fp_since >= config.idle_minutes * 60:
-                    _log_with_events(
-                        f"agent looks stuck: no commit and no file change for {config.idle_minutes} minutes"
-                    )
-                    stuck_reported = True
-                    if config.stop:
+                elif unknown_streak > 0:
+                    _log_with_events(f"agent status readable again after {unknown_streak} failed polls")
+                    unknown_streak = 0
+                return status
+
+            def _status_gave_up() -> bool:
+                """True when the unknown streak reached its cap and the session must end."""
+                return unknown_streak >= config.status_retry_polls
+
+            def _check_item_limit() -> None:
+                """Block the current item when it has been next for item_minutes without a commit.
+
+                The clock restarts whenever the progress file's next item changes, so an agent that
+                finishes one item gets a fresh window on the next; 0 disables the limit entirely.
+                When mark_item_blocked returns False (progress file missing or unwritable) the item is
+                not blocked and the agent keeps running: one log line per item says so and the next
+                poll tries again, so a briefly missing progress file never kills the supervisor.
+                """
+                nonlocal next_item_seen, next_since
+                if config.item_minutes <= 0:
+                    return
+                progress = read_run_progress(progress_path, config.prefix, run_dir, _log_with_events)
+                number = progress.next_item
+                if number != next_item_seen:
+                    next_item_seen = number
+                    next_since = now()
+                if number is None or number in blocked_items:
+                    return
+                if now() - next_since >= config.item_minutes * 60:
+                    if mark_item_blocked(progress_path, config.prefix, number):
+                        blocked_items.add(number)
+                        _log_with_events(
+                            f"item {config.prefix}{number} blocked by the supervisor after "
+                            f"{config.item_minutes} minutes"
+                        )
                         agent.stop(config)
-                        while True:
-                            stop_status = _status()
-                            if stop_status is False or (stop_status is None and _status_gave_up()):
-                                break
-                    else:
-                        # With no stop command there is nothing to run, so waiting for the session to end
-                        # would only freeze the item limit; keep polling instead.
+                    elif number not in mark_failures_logged:
+                        mark_failures_logged.add(number)
                         _log_with_events(
-                            "no stop command configured; the session keeps running and the supervisor keeps watching it"
+                            f"could not block {config.prefix}{number}: progress file missing; trying again next poll"
                         )
-                _check_item_limit()
-            progress = read_run_progress(progress_path, config.prefix, run_dir, _log_with_events)
-            new_items = [number for number in progress.done if number not in recorded_items]
-            if new_items:
-                commits = run_commits(config)
-                for number in new_items:
-                    found = find_commit(commits, f"{config.prefix}{number}:")
-                    if found is not None:
-                        # only now is it recorded: an item ticked before its commit landed is tried again
-                        # at the next session end instead of being skipped for good
-                        recorded_items.add(number)
-                        _log_with_events(f"item {config.prefix}{number} committed {found[0]} at {found[1]}")
-            _log_with_events(
-                f"session {session} ended: {len(progress.done)}/{total} done, {len(progress.blocked)} blocked"
-            )
-            if progress.finished:
-                # A run that ends with work outside any commit looks done and is not, so one more
-                # session gets to commit it before the supervisor gives up on the tree.
-                dirty = uncommitted_paths(config.repo, ignore=(progress_path.name,), log=_log_with_events)
-                if not dirty:
-                    return 0
-                _log_with_events(
-                    "every item is ticked but the repo has uncommitted changes: " + "; ".join(dirty[:3])
-                )
-                commit_message = (
-                    f"All items are ticked in {progress_path.name} but its work is not committed. "
-                    f"Commit the work of the last ticked item now: stage only that item's files and "
-                    f"{progress_path.name}, then stop."
-                )
-                agent.launch(config, commit_message)
-                # give the agent the same grace polls as a normal launch to show up as running, so a
-                # slow start is not mistaken for a session that already ended
-                for _poll in range(config.launch_grace_polls):
-                    grace_status = _status()
-                    if grace_status is True or (grace_status is None and _status_gave_up()):
-                        break
+
+            for session in range(1, config.max_sessions + 1):
+                if _status_gave_up():
+                    unknown_streak = 0  # the session that gave up has ended; the next one gets a fresh budget
+                status = _status()
+                while status is None and not _status_gave_up():
+                    status = _status()
+                if status is False:
+                    code = agent.launch(config, message)
+                    if code not in config.launch_ok_codes:
+                        _log_with_events(f"agent launch exited with code {agent.format_exit_code(code)}")
+                    started = False
+                    for _poll in range(config.launch_grace_polls):
+                        grace_status = _status()
+                        if grace_status is True:
+                            started = True
+                            break
+                        if grace_status is None and _status_gave_up():
+                            break
+                    if not started:
+                        # A fast agent can finish before any poll sees it running; when every item is
+                        # already done, "not running" means the session ended, not that the launch failed.
+                        progress_snapshot = read_run_progress(
+                            progress_path, config.prefix, run_dir, _log_with_events
+                        )
+                        finished_early = progress_snapshot.finished
+                        if not finished_early:
+                            _log_with_events("agent did not start")
+                            launch_failures += 1
+                            if launch_failures >= config.max_launch_failures:
+                                return _stop_supervising(
+                                    2, f"agent cannot be launched after {launch_failures} tries", fatal=True
+                                )
+                            sleep(min(config.launch_backoff_seconds * (2 ** (launch_failures - 1)), 900))
+                            continue
+                        _log_with_events("agent finished before any poll saw it running")
+                    launch_failures = 0
+                last_fp = None
+                fp_since = now()
+                stuck_reported = False
                 while True:
                     status = _status()
                     if status is False or (status is None and _status_gave_up()):
                         break
-                dirty = uncommitted_paths(config.repo, ignore=(progress_path.name,), log=_log_with_events)
-                if not dirty:
-                    return 0
-                _log_with_events("still uncommitted after one more session; a human should look")
-                return 1
-            if len(progress.done) > last_done:
-                empty_streak = 0
-            else:
-                empty_streak += 1
-            last_done = len(progress.done)
-            if empty_streak >= 3:
-                _log_with_events("agent stuck: no new item done three times in a row; a human should look")
-                return 1
+                    fp = fingerprint(config.repo)
+                    if fp is not None:
+                        # scratch files must not reset the idle clock; tracked changes always count, whatever their name
+                        fp = filter_idle_fingerprint(fp, config.idle_ignore)
+                    if fp is not None and fp != last_fp:
+                        quiet_seconds = now() - fp_since
+                        if last_fp is not None and quiet_seconds >= _CHANGE_QUIET_MINUTES * 60:
+                            _log_with_events(
+                                f"repo changed after {int(quiet_seconds // 60)} minutes quiet: "
+                                f"{describe_repo_change(last_fp, fp)}"
+                            )
+                        last_fp = fp
+                        fp_since = now()
+                        stuck_reported = False
+                    if fp is not None and not stuck_reported and now() - fp_since >= config.idle_minutes * 60:
+                        _log_with_events(
+                            f"agent looks stuck: no commit and no file change for {config.idle_minutes} minutes"
+                        )
+                        stuck_reported = True
+                        if config.stop:
+                            agent.stop(config)
+                            while True:
+                                stop_status = _status()
+                                if stop_status is False or (stop_status is None and _status_gave_up()):
+                                    break
+                        else:
+                            # With no stop command there is nothing to run, so waiting for the session to end
+                            # would only freeze the item limit; keep polling instead.
+                            _log_with_events(
+                                "no stop command configured; the session keeps running and the "
+                                "supervisor keeps watching it"
+                            )
+                    _check_item_limit()
+                progress = read_run_progress(progress_path, config.prefix, run_dir, _log_with_events)
+                new_items = [number for number in progress.done if number not in recorded_items]
+                if new_items:
+                    commits = run_commits(config)
+                    for number in new_items:
+                        found = find_commit(commits, f"{config.prefix}{number}:")
+                        if found is not None:
+                            # only now is it recorded: an item ticked before its commit landed is tried again
+                            # at the next session end instead of being skipped for good
+                            recorded_items.add(number)
+                            _log_with_events(f"item {config.prefix}{number} committed {found[0]} at {found[1]}")
+                _log_with_events(
+                    f"session {session} ended: {len(progress.done)}/{total} done, {len(progress.blocked)} blocked"
+                )
+                if progress.finished:
+                    # A run that ends with work outside any commit looks done and is not, so one more
+                    # session gets to commit it before the supervisor gives up on the tree.
+                    dirty = uncommitted_paths(config.repo, ignore=(progress_path.name,), log=_log_with_events)
+                    if not dirty:
+                        return _stop_supervising(0, "all items done", finished=True)
+                    _log_with_events(
+                        "every item is ticked but the repo has uncommitted changes: " + "; ".join(dirty[:3])
+                    )
+                    commit_message = (
+                        f"All items are ticked in {progress_path.name} but its work is not committed. "
+                        f"Commit the work of the last ticked item now: stage only that item's files and "
+                        f"{progress_path.name}, then stop."
+                    )
+                    agent.launch(config, commit_message)
+                    # give the agent the same grace polls as a normal launch to show up as running, so a
+                    # slow start is not mistaken for a session that already ended
+                    for _poll in range(config.launch_grace_polls):
+                        grace_status = _status()
+                        if grace_status is True or (grace_status is None and _status_gave_up()):
+                            break
+                    while True:
+                        status = _status()
+                        if status is False or (status is None and _status_gave_up()):
+                            break
+                    dirty = uncommitted_paths(config.repo, ignore=(progress_path.name,), log=_log_with_events)
+                    if not dirty:
+                        return _stop_supervising(0, "all items done", finished=True)
+                    return _stop_supervising(1, "still uncommitted after one more session")
+                if len(progress.done) > last_done:
+                    empty_streak = 0
+                else:
+                    empty_streak += 1
+                last_done = len(progress.done)
+                if empty_streak >= 3:
+                    return _stop_supervising(1, "agent stuck, no new item done three times in a row")
 
-        _log_with_events(f"stopped after {config.max_sessions} sessions without finishing; a human should look")
-        return 1
-    finally:
-        if lock_path is not None:
-            _release_lock(lock_path)
+            return _stop_supervising(1, f"stopped after {config.max_sessions} sessions without finishing")
+        finally:
+            if lock_path is not None:
+                _release_lock(lock_path)
+
+    try:
+        return _run()
+    except Exception as exc:
+        log(traceback.format_exc())
+        _stop_leftover_agent()
+        _log_with_events(f"supervisor stops: crashed: {type(exc).__name__}: {exc}")
+        raise
