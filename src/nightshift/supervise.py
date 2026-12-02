@@ -458,6 +458,20 @@ def supervise(
                 """True when the unknown streak reached its cap and the session must end."""
                 return unknown_streak >= config.status_retry_polls
 
+            def _launch_session(message_text: str) -> int:
+                """Launch one agent session; log its exit code, plus its output when the code is not ok.
+
+                The captured launch output lives in .gate/launch.log (agent.launch); only its last
+                non-empty line reaches the main log, and only for a failing exit code.
+                """
+                code = agent.launch(config, message_text, run_dir=run_dir)
+                _log_with_events(f"launched the agent (exit {agent.format_exit_code(code)})")
+                if code not in config.launch_ok_codes:
+                    last_line = agent.last_launch_output_line(run_dir)
+                    if last_line is not None:
+                        _log_with_events(f"launch output: {last_line}")
+                return code
+
             def _check_item_limit() -> None:
                 """Block the current item when it has been next for item_minutes without a commit.
 
@@ -498,9 +512,7 @@ def supervise(
                 while status is None and not _status_gave_up():
                     status = _status()
                 if status is False:
-                    code = agent.launch(config, message)
-                    if code not in config.launch_ok_codes:
-                        _log_with_events(f"agent launch exited with code {agent.format_exit_code(code)}")
+                    _launch_session(message)
                     started = False
                     for _poll in range(config.launch_grace_polls):
                         grace_status = _status()
@@ -595,7 +607,7 @@ def supervise(
                         f"Commit the work of the last ticked item now: stage only that item's files and "
                         f"{progress_path.name}, then stop."
                     )
-                    agent.launch(config, commit_message)
+                    _launch_session(commit_message)
                     # give the agent the same grace polls as a normal launch to show up as running, so a
                     # slow start is not mistaken for a session that already ended
                     for _poll in range(config.launch_grace_polls):

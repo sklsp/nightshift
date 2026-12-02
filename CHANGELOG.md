@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## [0.31.4] - 2026-12-02
+
+- supervise, agent: the launch command's own stdout and stderr go to <run dir>/.gate/launch.log (ANSI colours stripped) instead of the supervisor's output; the main log gets "launched the agent (exit N)" and, only when the code is not in launch_ok_codes, "launch output: <last line>"
+
 ## [0.31.3] - 2026-12-02
 
 - supervise: every exit logs one final "supervisor stops: <reason>" line; an unexpected exception is logged as "supervisor stops: crashed: ..." with its traceback and re-raised
