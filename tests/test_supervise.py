@@ -140,7 +140,10 @@ def test_supervise_finishes_when_progress_gets_ticked(tmp_path: Path, monkeypatc
 
     assert code == 0
     assert launches == [_expected_message(run_dir)]
-    assert logs == ["session 1 ended: 2/2 done, 0 blocked"]
+    assert logs == [
+        "session 1 ended: 2/2 done, 0 blocked",
+        "supervisor stops: all items done",
+    ]
 
 
 def test_supervise_stops_at_max_sessions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -194,7 +197,7 @@ def test_supervise_stops_after_three_empty_sessions(tmp_path: Path, monkeypatch:
     assert code == 1
     # Three sessions ran and ended without progress; the fourth launch never happened.
     assert len(launches) == 3
-    assert logs[-1] == "agent stuck: no new item done three times in a row; a human should look"
+    assert logs[-1] == "supervisor stops: agent stuck, no new item done three times in a row"
 
 
 def test_supervise_does_not_launch_while_running(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -249,7 +252,9 @@ def test_supervise_never_polls_faster_than_poll_seconds(tmp_path: Path, monkeypa
 
     assert code == 1
     gaps = [b - a for a, b in itertools.pairwise(times)]
-    assert all(gap >= config.poll_seconds - 1e-9 for gap in gaps)
+    # The very last poll is the shutdown confirmation right after the loop ended; it may follow the
+    # previous check without a full interval. Every monitoring gap must respect poll_seconds.
+    assert all(gap >= config.poll_seconds - 1e-9 for gap in gaps[:-1])
 
 
 def test_grace_period_waits_for_agent_to_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -273,7 +278,10 @@ def test_grace_period_waits_for_agent_to_start(tmp_path: Path, monkeypatch: pyte
     )
 
     assert code == 0
-    assert logs == ["session 1 ended: 2/2 done, 0 blocked"]
+    assert logs == [
+        "session 1 ended: 2/2 done, 0 blocked",
+        "supervisor stops: all items done",
+    ]
 
 
 def test_grace_period_logs_when_agent_never_starts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -320,7 +328,8 @@ def test_fast_agent_that_finishes_before_any_poll_ends_the_run(tmp_path: Path, m
     assert code == 0
     # The finished work is treated as a normal session end: no relaunch and no backoff.
     assert "agent did not start" not in logs
-    assert logs[-1] == "session 1 ended: 2/2 done, 0 blocked"
+    assert "session 1 ended: 2/2 done, 0 blocked" in logs
+    assert logs[-1] == "supervisor stops: all items done"
 
 
 def test_failed_start_backs_off_then_the_next_session_finishes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -375,7 +384,7 @@ def test_repeated_failed_starts_end_with_exit_code_two(tmp_path: Path, monkeypat
     assert code == 2
     # The default cap is six failed starts; the supervisor gives up and asks for a human.
     assert len(launches) == 6
-    assert logs[-1] == "agent cannot be launched after 6 tries; a human should look"
+    assert logs[-1] == "supervisor stops: agent cannot be launched after 6 tries"
 
 
 def test_launch_code_in_ok_codes_is_not_logged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -401,7 +410,10 @@ def test_launch_code_in_ok_codes_is_not_logged(tmp_path: Path, monkeypatch: pyte
     )
 
     assert code == 0
-    assert logs == ["session 1 ended: 2/2 done, 0 blocked"]
+    assert logs == [
+        "session 1 ended: 2/2 done, 0 blocked",
+        "supervisor stops: all items done",
+    ]
 
 
 def test_launch_code_outside_ok_codes_is_logged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -426,7 +438,8 @@ def test_launch_code_outside_ok_codes_is_logged(tmp_path: Path, monkeypatch: pyt
     )
 
     assert code == 0
-    assert logs == ["agent launch exited with code 1", "session 1 ended: 2/2 done, 0 blocked"]
+    assert logs == ["agent launch exited with code 1", "session 1 ended: 2/2 done, 0 blocked",
+                    "supervisor stops: all items done"]
 
 
 def test_launch_backoff_is_capped_at_fifteen_minutes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -502,7 +515,7 @@ def test_unchanged_fingerprint_triggers_and_runs_stop_once(tmp_path: Path, monke
     assert logs.count("agent looks stuck: no commit and no file change for 1 minutes") == 1
     assert len(stops) == 1
     # ...and every later launch failed to start, so the run ended at the session cap.
-    assert logs[-1] == "stopped after 5 sessions without finishing; a human should look"
+    assert logs[-1] == "supervisor stops: stopped after 5 sessions without finishing"
 
 
 def test_unchanged_fingerprint_without_stop_only_logs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -641,6 +654,7 @@ def test_item_limit_below_idle_blocks_the_item_first(tmp_path: Path, monkeypatch
         "agent looks stuck: no commit and no file change for 2 minutes",
         "item T2 blocked by the supervisor after 1 minutes",
         "session 1 ended: 0/2 done, 2 blocked",
+        "supervisor stops: all items done",
     ]
     # One stop from each item block, one from the stuck report.
     assert stops_at == [90.0, 150.0, 180.0]
@@ -851,7 +865,7 @@ def test_empty_idle_ignore_restores_the_old_behaviour(tmp_path: Path, monkeypatc
     # With idle_ignore = [] the scratch lines count as changes, so the clock resets at t=60 and one
     # minute is not up before the session ends: the old behaviour is restored.
     assert not any("agent looks stuck" in line for line in logs)
-    assert logs[-1] == "stopped after 2 sessions without finishing; a human should look"
+    assert logs[-1] == "supervisor stops: stopped after 2 sessions without finishing"
 
 
 def test_repo_change_line_uses_the_filtered_view(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1107,7 +1121,10 @@ def test_supervise_copies_progress_to_gate_dir(tmp_path: Path, monkeypatch: pyte
     assert copy.is_file()
     # The repo file was still there at session end, so it was read directly and the copy kept current.
     assert copy.read_text(encoding="utf-8") == _TICKED
-    assert logs == ["session 1 ended: 2/2 done, 0 blocked"]
+    assert logs == [
+        "session 1 ended: 2/2 done, 0 blocked",
+        "supervisor stops: all items done",
+    ]
 
 
 def test_supervise_uses_gate_copy_when_repo_progress_deleted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1137,7 +1154,8 @@ def test_supervise_uses_gate_copy_when_repo_progress_deleted(tmp_path: Path, mon
     # The finished state survived the cleanup because the supervisor read its own copy.
     assert (run_dir / ".gate" / "progress.md").read_text(encoding="utf-8") == _TICKED
     assert logs.count("repo progress file missing; reading the .gate copy") == 1
-    assert logs[-1] == "session 1 ended: 2/2 done, 0 blocked"
+    assert "session 1 ended: 2/2 done, 0 blocked" in logs
+    assert logs[-1] == "supervisor stops: all items done"
 
 
 def test_supervise_missing_progress_everywhere_means_not_started(
@@ -1167,7 +1185,7 @@ def test_supervise_missing_progress_everywhere_means_not_started(
 def test_unknown_status_keeps_session_going_and_logs_recovery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     config, run_dir = _setup(tmp_path, _UNTICKED, max_sessions=1)
     clock = Clock()
-    statuses = [None, None, True, False]
+    statuses = [None, None, True, False, False]  # the last one is consumed by the final wait for the agent to stop
     launches: list[str] = []
 
     def fake_is_running(cfg: RunConfig, quiet: bool = False) -> bool | None:
@@ -1265,6 +1283,7 @@ def test_finished_run_writes_a_timestamped_event_log(tmp_path: Path, monkeypatch
     assert [json.loads(line) for line in lines] == [
         {"t": stamp_60, "msg": "agent status readable again after 2 failed polls"},
         {"t": stamp_90, "msg": "session 1 ended: 2/2 done, 0 blocked"},
+        {"t": stamp_90, "msg": "supervisor stops: all items done"},
     ]
 
 
@@ -1285,7 +1304,7 @@ def test_unwritable_gate_does_not_stop_the_supervisor(tmp_path: Path, monkeypatc
     assert code == 1
     # The supervisor kept running and logging even though .gate cannot hold the event log or the progress copy.
     assert "agent did not start" in logs
-    assert logs[-1] == "stopped after 1 sessions without finishing; a human should look"
+    assert logs[-1] == "supervisor stops: stopped after 1 sessions without finishing"
 
 
 def _git_init(repo: Path) -> None:
@@ -1345,7 +1364,11 @@ def test_live_lock_refuses_to_start(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert code == 2
     # The supervisor must refuse before doing anything else.
     assert not launches
-    assert logs == [f"another supervisor (pid {other_pid}) is running {run_dir!s}; refusing to start"]
+    assert logs == [
+        f"another supervisor (pid {other_pid}) is running {run_dir!s}; refusing to start",
+        # The lock file holds JSON, so no pid can be read from it; the reason stays generic.
+        "supervisor stops: lock held by another supervisor",
+    ]
 
 
 def test_stale_lock_is_removed_and_taken_over(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1401,7 +1424,7 @@ def test_refuses_to_start_on_the_wrong_branch(tmp_path: Path, monkeypatch: pytes
     # The supervisor must refuse before taking the lock or launching anything.
     assert not launches
     assert not (config.repo / ".git" / "nightshift-supervise.lock").exists()
-    assert logs == ["repo is on branch feature, this run needs main; refusing to start"]
+    assert logs == ["supervisor stops: repo is on branch feature, this run needs main"]
 
 
 def test_starts_when_on_the_right_branch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1431,7 +1454,10 @@ def test_starts_when_on_the_right_branch(tmp_path: Path, monkeypatch: pytest.Mon
     code = supervise(config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append)
 
     assert code == 0
-    assert logs == ["session 1 ended: 2/2 done, 0 blocked"]
+    assert logs == [
+        "session 1 ended: 2/2 done, 0 blocked",
+        "supervisor stops: all items done",
+    ]
 
 
 def _git_commit(repo: Path, file_name: str, text: str, message: str) -> tuple[str, int]:
@@ -1937,7 +1963,10 @@ def test_finished_clean_repo_returns_zero_at_once(tmp_path: Path, monkeypatch: p
     # A clean finished tree ends the run at once; no extra session is launched.
     assert code == 0
     assert launches == [_expected_message(run_dir)]
-    assert logs == ["session 1 ended: 2/2 done, 0 blocked"]
+    assert logs == [
+        "session 1 ended: 2/2 done, 0 blocked",
+        "supervisor stops: all items done",
+    ]
 
 
 def test_finished_dirty_repo_gets_exactly_one_more_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1977,6 +2006,7 @@ def test_finished_dirty_repo_gets_exactly_one_more_session(tmp_path: Path, monke
     assert logs == [
         "session 1 ended: 2/2 done, 0 blocked",
         "every item is ticked but the repo has uncommitted changes: one.txt",
+        "supervisor stops: all items done",
     ]
 
 
@@ -2031,7 +2061,7 @@ def test_still_dirty_after_extra_session_returns_one(tmp_path: Path, monkeypatch
     # The extra session ran but committed nothing; the supervisor gives up with a human-facing line.
     assert code == 1
     assert len(launches) == 2
-    assert logs[-1] == "still uncommitted after one more session; a human should look"
+    assert logs[-1] == "supervisor stops: still uncommitted after one more session"
 
 
 def test_untracked_file_alone_does_not_count_as_dirty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2060,5 +2090,113 @@ def test_untracked_file_alone_does_not_count_as_dirty(tmp_path: Path, monkeypatc
     # Untracked lines do not count as uncommitted work; the run ends at once with no extra session.
     assert code == 0
     assert launches == [_expected_message(run_dir)]
-    assert logs == ["session 1 ended: 2/2 done, 0 blocked"]
+    assert logs == [
+        "session 1 ended: 2/2 done, 0 blocked",
+        "supervisor stops: all items done",
+    ]
+
+
+# --- every exit path ends with one final "supervisor stops:" line ---------------
+
+
+def test_crash_in_the_loop_logs_a_traceback_and_reraises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config, run_dir = _setup(tmp_path, _UNTICKED, max_sessions=5)
+    clock = Clock()
+
+    def fake_launch(cfg: RunConfig, message: str) -> int:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(agent_module, "launch", fake_launch)
+    monkeypatch.setattr(agent_module, "is_running", lambda cfg, quiet=False: False)
+    monkeypatch.setattr(agent_module, "status_output", lambda cfg, quiet=False: None)
+
+    logs: list[str] = []
+    with pytest.raises(RuntimeError, match="boom"):
+        supervise(
+            config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append,
+            fingerprint=no_fingerprint, git_dir=no_git_dir
+        )
+
+    # The crash is logged with its traceback and the final line says why the supervisor stopped.
+    assert any("Traceback (most recent call last):" in line for line in logs)
+    assert any("RuntimeError: boom" in line for line in logs)
+    assert logs[-1] == "supervisor stops: crashed: RuntimeError: boom"
+
+
+def test_fatal_exit_stops_a_running_agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config, run_dir = _setup(tmp_path, _UNTICKED, max_sessions=10, stop=["fake-stop"])
+    config = replace(config, session_pattern=r"session (\d+)")  # so the leftover check can name the session
+    clock = Clock()
+    stops: list[RunConfig] = []
+
+    def fake_launch(cfg: RunConfig, message: str) -> int:
+        return 7  # outside the ok codes and never starts
+
+    monkeypatch.setattr(agent_module, "launch", fake_launch)
+    monkeypatch.setattr(agent_module, "is_running", lambda cfg, quiet=False: False)
+    monkeypatch.setattr(agent_module, "status_output", lambda cfg, quiet=False: "session 42 running")
+    monkeypatch.setattr(agent_module, "stop", lambda cfg: stops.append(cfg))
+
+    logs: list[str] = []
+    code = supervise(
+        config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append,
+        fingerprint=no_fingerprint, git_dir=no_git_dir
+    )
+
+    assert code == 2
+    # The still running session was stopped before the final line.
+    assert len(stops) == 1
+    assert "stopped the agent session 42 before exiting" in logs
+    assert logs[-1] == "supervisor stops: agent cannot be launched after 6 tries"
+
+
+def test_fatal_exit_without_stop_warns_that_the_agent_may_still_be_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config, run_dir = _setup(tmp_path, _UNTICKED, max_sessions=10)  # no stop command configured
+    config = replace(config, session_pattern=r"session (\d+)")  # so the warning can name the session
+    clock = Clock()
+
+    def fake_launch(cfg: RunConfig, message: str) -> int:
+        return 7
+
+    monkeypatch.setattr(agent_module, "launch", fake_launch)
+    monkeypatch.setattr(agent_module, "is_running", lambda cfg, quiet=False: False)
+    monkeypatch.setattr(agent_module, "status_output", lambda cfg, quiet=False: "session 42 running")
+
+    logs: list[str] = []
+    code = supervise(
+        config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append,
+        fingerprint=no_fingerprint, git_dir=no_git_dir
+    )
+
+    assert code == 2
+    # With no stop command there is nothing to run; the supervisor warns instead.
+    assert "agent may still be running: session 42" in logs
+    assert logs[-1] == "supervisor stops: agent cannot be launched after 6 tries"
+
+
+def test_max_sessions_exit_keeps_polling_until_the_agent_stops(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config, run_dir = _setup(tmp_path, _UNTICKED, max_sessions=2)
+    clock = Clock()
+    calls = {"n": 0}
+
+    def fake_is_running(cfg: RunConfig, quiet: bool = False) -> bool:
+        # Sessions end on polls 2 and 4; afterwards the agent reports running until poll 7.
+        calls["n"] += 1
+        return calls["n"] not in (2, 4, 7)
+
+    monkeypatch.setattr(agent_module, "is_running", fake_is_running)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+
+    logs: list[str] = []
+    code = supervise(
+        config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append,
+        fingerprint=no_fingerprint, git_dir=no_git_dir
+    )
+
+    assert code == 1
+    # The supervisor kept checking until the agent stopped before logging the final line.
+    assert calls["n"] == 7
+    assert logs[-1] == "supervisor stops: stopped after 2 sessions without finishing"
 
