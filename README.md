@@ -111,6 +111,18 @@ The supervisor takes a lock file in the repo's git directory before it starts, s
 
 The supervisor does not call a run finished while tracked files still hold uncommitted work: when every item is ticked but the tree is dirty (untracked lines and the progress file do not count), it launches exactly one more session to commit that work and returns 1 with a human-facing log line if the tree stays dirty.
 
+A tracked change whose only difference from HEAD is its line endings does not count as uncommitted work; the supervisor logs ignored line-ending-only changes instead of asking a human to look, and `finish` applies the same rule when it checks the tree before dropping the progress file.
+
+When the per-item time limit tries to block an item and the progress file is briefly missing (the agent in the middle of a git operation), the supervisor logs one line saying it could not block the item and tries again on the next poll instead of crashing.
+
+The progress file is written atomically, a temp file replaced over the old name, both when an item is marked BLOCKED and when `unblock` rewrites a line, so a crash cannot leave it truncated.
+
+Every exit ends with one final `supervisor stops: <reason>` line, so a finished run always says why it stopped; an unexpected exception is logged as `supervisor stops: crashed: ...` with its traceback and re-raised.
+
+Before an unfinished exit the agent is checked once more: a fatal exit stops a still-running session (or warns when no stop command is configured) and any other exit waits until the session ends, so no agent is left running behind the supervisor.
+
+The start spec also carries the rules the agent must follow while it works; two of them say to leave nothing running (stop every process you started by its pid, bind servers to 127.0.0.1 only) and to add nothing extra (no links, credit lines or brand names the item does not ask for).
+
 The supervisor appends one JSON object per poll event to `myrun/.gate/supervise.jsonl`, so a finished run leaves an audit trail of what it saw. When that log has entries, `status` adds a Supervisor: section with the last five events, one per line. And `report` shows how long each item took from its commit times plus a run time line from first to last item commit. A supervised run records each item commit in that log, so `report` and `history` fall back to the recorded commits when the branch is already merged. It also adds a Review section between run time and Supervisor with every warning review would print, prefixed by the item id; when there are none it says `- no warnings`, so a reader knows the check ran. `review` counts JavaScript and TypeScript test files as well as Python ones. When that log has entries, `report` ends with a Supervisor section holding the same last five events. And `status` says how long the agent has been on its current item: it counts up from the newest commit of a done item or, when there is none, from the first supervisor event; `--json` carries whole minutes under current_minutes. It also says whether a supervisor is running on the repo right now and when it last wrote an event; `--json` carries that as supervisor_running and updated (null when there are no events).
 
 ## The gate
