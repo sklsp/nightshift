@@ -126,7 +126,7 @@ def test_supervise_finishes_when_progress_gets_ticked(tmp_path: Path, monkeypatc
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
 
-    def fake_launch(cfg: RunConfig, message: str) -> int:
+    def fake_launch(cfg: RunConfig, message: str, run_dir: Path | None = None) -> int:
         launches.append(message)
         return 0
 
@@ -141,6 +141,7 @@ def test_supervise_finishes_when_progress_gets_ticked(tmp_path: Path, monkeypatc
     assert code == 0
     assert launches == [_expected_message(run_dir)]
     assert logs == [
+        "launched the agent (exit 0)",
         "session 1 ended: 2/2 done, 0 blocked",
         "supervisor stops: all items done",
     ]
@@ -153,7 +154,7 @@ def test_supervise_stops_at_max_sessions(tmp_path: Path, monkeypatch: pytest.Mon
 
     monkeypatch.setattr(agent_module, "is_running", lambda cfg, quiet=False: False)
 
-    def fake_launch(cfg: RunConfig, message: str) -> int:
+    def fake_launch(cfg: RunConfig, message: str, run_dir: Path | None = None) -> int:
         launches.append(message)
         return 0
 
@@ -181,7 +182,7 @@ def test_supervise_stops_after_three_empty_sessions(tmp_path: Path, monkeypatch:
         calls["n"] += 1
         return calls["n"] % 4 == 3
 
-    def fake_launch(cfg: RunConfig, message: str) -> int:
+    def fake_launch(cfg: RunConfig, message: str, run_dir: Path | None = None) -> int:
         launches.append(message)
         return 0
 
@@ -211,7 +212,7 @@ def test_supervise_does_not_launch_while_running(tmp_path: Path, monkeypatch: py
         events.append("status")
         return calls["n"] <= 2
 
-    def fake_launch(cfg: RunConfig, message: str) -> int:
+    def fake_launch(cfg: RunConfig, message: str, run_dir: Path | None = None) -> int:
         events.append("launch")
         return 0
 
@@ -242,7 +243,7 @@ def test_supervise_never_polls_faster_than_poll_seconds(tmp_path: Path, monkeypa
         return calls["n"] <= 2
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: None)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: None)
 
     logs: list[str] = []
     code = supervise(
@@ -269,7 +270,7 @@ def test_grace_period_waits_for_agent_to_start(tmp_path: Path, monkeypatch: pyte
         return calls["n"] in (4, 5)
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
 
     logs: list[str] = []
     code = supervise(
@@ -279,6 +280,7 @@ def test_grace_period_waits_for_agent_to_start(tmp_path: Path, monkeypatch: pyte
 
     assert code == 0
     assert logs == [
+        "launched the agent (exit 0)",
         "session 1 ended: 2/2 done, 0 blocked",
         "supervisor stops: all items done",
     ]
@@ -289,7 +291,7 @@ def test_grace_period_logs_when_agent_never_starts(tmp_path: Path, monkeypatch: 
     clock = Clock()
 
     monkeypatch.setattr(agent_module, "is_running", lambda cfg, quiet=False: False)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
 
     logs: list[str] = []
     code = supervise(
@@ -317,7 +319,7 @@ def test_fast_agent_that_finishes_before_any_poll_ends_the_run(tmp_path: Path, m
         return False
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
 
     logs: list[str] = []
     code = supervise(
@@ -344,7 +346,7 @@ def test_failed_start_backs_off_then_the_next_session_finishes(tmp_path: Path, m
             (config.repo / "PROGRESS-sup.md").write_text(_TICKED, encoding="utf-8")
         return calls["n"] in (7, 8)
 
-    def fake_launch(cfg: RunConfig, message: str) -> int:
+    def fake_launch(cfg: RunConfig, message: str, run_dir: Path | None = None) -> int:
         launches.append(message)
         return 0
 
@@ -368,7 +370,7 @@ def test_repeated_failed_starts_end_with_exit_code_two(tmp_path: Path, monkeypat
     clock = Clock()
     launches: list[str] = []
 
-    def fake_launch(cfg: RunConfig, message: str) -> int:
+    def fake_launch(cfg: RunConfig, message: str, run_dir: Path | None = None) -> int:
         launches.append(message)
         return 0
 
@@ -387,7 +389,7 @@ def test_repeated_failed_starts_end_with_exit_code_two(tmp_path: Path, monkeypat
     assert logs[-1] == "supervisor stops: agent cannot be launched after 6 tries"
 
 
-def test_launch_code_in_ok_codes_is_not_logged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_launch_code_in_ok_codes_is_logged_without_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     config, run_dir = _setup(tmp_path, _UNTICKED, max_sessions=5)
     config = replace(config, launch_ok_codes=[0, 1])
     clock = Clock()
@@ -400,8 +402,8 @@ def test_launch_code_in_ok_codes_is_not_logged(tmp_path: Path, monkeypatch: pyte
         return calls["n"] in (2, 3)
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    # Cline exits with code 1 even when the session starts fine; [0, 1] keeps that out of the log.
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 1)
+    # Cline exits with code 1 even when the session starts fine; [0, 1] keeps its output out of the log.
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 1)
 
     logs: list[str] = []
     code = supervise(
@@ -410,7 +412,9 @@ def test_launch_code_in_ok_codes_is_not_logged(tmp_path: Path, monkeypatch: pyte
     )
 
     assert code == 0
+    # Every launch is logged with its exit code; an ok code adds no output line.
     assert logs == [
+        "launched the agent (exit 1)",
         "session 1 ended: 2/2 done, 0 blocked",
         "supervisor stops: all items done",
     ]
@@ -429,7 +433,7 @@ def test_launch_code_outside_ok_codes_is_logged(tmp_path: Path, monkeypatch: pyt
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
     # The default ok codes are [0], so a launch that exits with code 1 is logged as before.
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 1)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 1)
 
     logs: list[str] = []
     code = supervise(
@@ -438,8 +442,113 @@ def test_launch_code_outside_ok_codes_is_logged(tmp_path: Path, monkeypatch: pyt
     )
 
     assert code == 0
-    assert logs == ["agent launch exited with code 1", "session 1 ended: 2/2 done, 0 blocked",
+    # No .gate/launch.log exists (the fake launch writes none), so no output line follows.
+    assert logs == ["launched the agent (exit 1)", "session 1 ended: 2/2 done, 0 blocked",
                     "supervisor stops: all items done"]
+
+
+def test_launch_output_line_reaches_log_when_code_not_ok(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config, run_dir = _setup(tmp_path, _UNTICKED, max_sessions=5)
+    clock = Clock()
+    calls = {"n": 0}
+
+    def fake_is_running(cfg: RunConfig, quiet: bool = False) -> bool:
+        calls["n"] += 1
+        if calls["n"] == 3:
+            (config.repo / "PROGRESS-sup.md").write_text(_TICKED, encoding="utf-8")
+        return calls["n"] in (2, 3)
+
+    monkeypatch.setattr(agent_module, "is_running", fake_is_running)
+
+    def fake_launch(cfg: RunConfig, message: str, run_dir: Path | None = None) -> int:
+        if run_dir is not None:
+            agent_module.append_launch_output(run_dir, "\x1b[31mzen dispatch failed\x1b[0m\n")
+        return 2
+
+    monkeypatch.setattr(agent_module, "launch", fake_launch)
+
+    logs: list[str] = []
+    code = supervise(
+        config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append,
+        fingerprint=no_fingerprint, git_dir=no_git_dir
+    )
+
+    assert code == 0
+    # The failing exit code pulls the last non-empty launch output line into the main log.
+    assert logs[0] == "launched the agent (exit 2)"
+    assert logs[1] == "launch output: zen dispatch failed"
+
+
+def test_ok_launch_code_keeps_coloured_output_out_of_the_main_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config, run_dir = _setup(tmp_path, _UNTICKED, max_sessions=5)
+    config = replace(config, launch_ok_codes=[0, 1])
+    # The real agent.launch runs this command; it prints a coloured line and exits with code 1.
+    config = replace(
+        config,
+        launch=[sys.executable, "-c", "import sys; print('\x1b[31mzen dispatch failed\x1b[0m'); sys.exit(1)"],
+    )
+    clock = Clock()
+    calls = {"n": 0}
+
+    def fake_is_running(cfg: RunConfig, quiet: bool = False) -> bool:
+        calls["n"] += 1
+        if calls["n"] == 3:
+            (cfg.repo / "PROGRESS-sup.md").write_text(_TICKED, encoding="utf-8")
+        return calls["n"] in (2, 3)
+
+    monkeypatch.setattr(agent_module, "is_running", fake_is_running)
+
+    logs: list[str] = []
+    code = supervise(
+        config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append,
+        fingerprint=no_fingerprint, git_dir=no_git_dir
+    )
+
+    assert code == 0
+    # An ok exit code keeps the launch output out of the main log entirely.
+    assert logs == [
+        "launched the agent (exit 1)",
+        "session 1 ended: 2/2 done, 0 blocked",
+        "supervisor stops: all items done",
+    ]
+    # The coloured line still lands in launch.log, stripped of its colour codes.
+    text = (run_dir / ".gate" / "launch.log").read_text(encoding="utf-8")
+    assert "zen dispatch failed" in text
+    assert "\x1b[" not in text
+
+
+def test_failing_launch_code_pulls_its_last_line_into_the_main_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config, run_dir = _setup(tmp_path, _UNTICKED, max_sessions=5)
+    # The real agent.launch runs this command; it prints a coloured line and exits with code 2.
+    config = replace(
+        config,
+        launch=[sys.executable, "-c", "import sys; print('\x1b[31mzen dispatch failed\x1b[0m'); sys.exit(2)"],
+    )
+    clock = Clock()
+    calls = {"n": 0}
+
+    def fake_is_running(cfg: RunConfig, quiet: bool = False) -> bool:
+        calls["n"] += 1
+        if calls["n"] == 3:
+            (cfg.repo / "PROGRESS-sup.md").write_text(_TICKED, encoding="utf-8")
+        return calls["n"] in (2, 3)
+
+    monkeypatch.setattr(agent_module, "is_running", fake_is_running)
+
+    logs: list[str] = []
+    code = supervise(
+        config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append,
+        fingerprint=no_fingerprint, git_dir=no_git_dir
+    )
+
+    assert code == 0
+    # The default ok codes are [0], so exit 2 is not ok and its last line reaches the main log.
+    assert logs[0] == "launched the agent (exit 2)"
+    assert logs[1] == "launch output: zen dispatch failed"
 
 
 def test_launch_backoff_is_capped_at_fifteen_minutes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -447,7 +556,7 @@ def test_launch_backoff_is_capped_at_fifteen_minutes(tmp_path: Path, monkeypatch
     clock = Clock()
 
     monkeypatch.setattr(agent_module, "is_running", lambda cfg, quiet=False: False)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
 
     logs: list[str] = []
     code = supervise(
@@ -473,7 +582,7 @@ def test_changing_fingerprint_never_triggers(tmp_path: Path, monkeypatch: pytest
         return calls["n"] <= 5
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
 
     # A fingerprint that changes on every poll, even though the session runs
     # far longer than idle_minutes.
@@ -501,7 +610,7 @@ def test_unchanged_fingerprint_triggers_and_runs_stop_once(tmp_path: Path, monke
         return calls["n"] <= 6
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
     monkeypatch.setattr(agent_module, "stop", lambda cfg: stops.append(cfg))
 
     logs: list[str] = []
@@ -528,7 +637,7 @@ def test_unchanged_fingerprint_without_stop_only_logs(tmp_path: Path, monkeypatc
         return calls["n"] <= 4
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
 
     logs: list[str] = []
     code = supervise(
@@ -559,7 +668,7 @@ def test_frozen_repo_is_reported_stuck_after_idle_minutes(tmp_path: Path, monkey
         return calls["n"] <= 4
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
     stop_times: list[float] = []
     monkeypatch.setattr(agent_module, "stop", lambda cfg: stop_times.append(clock.t))
 
@@ -597,7 +706,7 @@ def test_stuck_without_stop_keeps_polling_until_the_item_limit_blocks(
         return calls["n"] <= 6
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
     stops: list[RunConfig] = []
     monkeypatch.setattr(agent_module, "stop", lambda cfg: stops.append(cfg))
 
@@ -635,7 +744,7 @@ def test_item_limit_below_idle_blocks_the_item_first(tmp_path: Path, monkeypatch
         return calls["n"] <= 6
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
     stops_at: list[float] = []
     monkeypatch.setattr(agent_module, "stop", lambda cfg: stops_at.append(clock.t))
 
@@ -674,7 +783,7 @@ def test_item_limit_above_idle_reports_stuck_before_blocking(tmp_path: Path, mon
         return calls["n"] <= 4
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
     stops: list[RunConfig] = []
     monkeypatch.setattr(agent_module, "stop", lambda cfg: stops.append(cfg))
 
@@ -703,7 +812,7 @@ def test_none_fingerprint_does_not_reset_the_idle_clock(tmp_path: Path, monkeypa
         return calls["n"] <= 4
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
     stop_times: list[float] = []
     monkeypatch.setattr(agent_module, "stop", lambda cfg: stop_times.append(clock.t))
 
@@ -744,7 +853,7 @@ def test_scratch_files_do_not_reset_the_idle_clock(tmp_path: Path, monkeypatch: 
         return calls["n"] <= 4
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
 
     def fingerprint(repo: Path) -> str:
         # After the first poll the agent writes coverage and a tmp file; both match idle_ignore.
@@ -785,7 +894,7 @@ def test_new_test_file_resets_the_idle_clock(tmp_path: Path, monkeypatch: pytest
         return calls["n"] <= 4
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
 
     def fingerprint(repo: Path) -> str:
         # A new test file is real progress and must reset the idle clock.
@@ -817,7 +926,7 @@ def test_tracked_log_file_change_resets_the_idle_clock(tmp_path: Path, monkeypat
         return calls["n"] <= 4
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
 
     def fingerprint(repo: Path) -> str:
         # x.log is tracked, so its change counts even though *.log is in idle_ignore.
@@ -848,7 +957,7 @@ def test_empty_idle_ignore_restores_the_old_behaviour(tmp_path: Path, monkeypatc
         return calls["n"] <= 4
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
 
     def fingerprint(repo: Path) -> str:
         if clock.t < 60:
@@ -881,7 +990,7 @@ def test_repo_change_line_uses_the_filtered_view(tmp_path: Path, monkeypatch: py
         return calls["n"] <= 143
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
 
     def fingerprint(repo: Path) -> str:
         # Scratch files appear at once; the real file lands after seventy quiet minutes.
@@ -986,7 +1095,7 @@ def test_repo_change_after_a_quiet_stretch_is_logged(tmp_path: Path, monkeypatch
         return calls["n"] <= 143
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
 
     # The repo is quiet for seventy minutes (HEAD aaa), then a commit lands and moves HEAD to bbb.
     def fingerprint(repo: Path) -> str:
@@ -1018,7 +1127,7 @@ def test_repo_change_before_ten_quiet_minutes_is_not_logged(tmp_path: Path, monk
         return calls["n"] <= 12
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
 
     # The commit lands five minutes after the first readable fingerprint, below the ten minute mark.
     def fingerprint(repo: Path) -> str:
@@ -1087,7 +1196,7 @@ poll_seconds = 0
         return calls["n"] in (2, 5)
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
 
     code = main(["supervise", str(run_dir)])
 
@@ -1108,7 +1217,7 @@ def test_supervise_copies_progress_to_gate_dir(tmp_path: Path, monkeypatch: pyte
         return calls["n"] in (2, 3)
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
 
     logs: list[str] = []
     code = supervise(
@@ -1122,6 +1231,7 @@ def test_supervise_copies_progress_to_gate_dir(tmp_path: Path, monkeypatch: pyte
     # The repo file was still there at session end, so it was read directly and the copy kept current.
     assert copy.read_text(encoding="utf-8") == _TICKED
     assert logs == [
+        "launched the agent (exit 0)",
         "session 1 ended: 2/2 done, 0 blocked",
         "supervisor stops: all items done",
     ]
@@ -1142,7 +1252,7 @@ def test_supervise_uses_gate_copy_when_repo_progress_deleted(tmp_path: Path, mon
         return calls["n"] in (2, 3)
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
 
     logs: list[str] = []
     code = supervise(
@@ -1166,7 +1276,7 @@ def test_supervise_missing_progress_everywhere_means_not_started(
     clock = Clock()
 
     monkeypatch.setattr(agent_module, "is_running", lambda cfg, quiet=False: False)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
 
     logs: list[str] = []
     code = supervise(
@@ -1192,7 +1302,12 @@ def test_unknown_status_keeps_session_going_and_logs_recovery(tmp_path: Path, mo
         return statuses.pop(0)
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: launches.append(message))
+
+    def fake_launch(cfg: RunConfig, message: str, run_dir: Path | None = None) -> int:
+        launches.append(message)
+        return 0
+
+    monkeypatch.setattr(agent_module, "launch", fake_launch)
 
     logs: list[str] = []
     code = supervise(
@@ -1217,7 +1332,12 @@ def test_ten_unknown_statuses_end_the_session(tmp_path: Path, monkeypatch: pytes
         return None
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: launches.append(message))
+
+    def fake_launch(cfg: RunConfig, message: str, run_dir: Path | None = None) -> int:
+        launches.append(message)
+        return 0
+
+    monkeypatch.setattr(agent_module, "launch", fake_launch)
 
     logs: list[str] = []
     code = supervise(
@@ -1242,7 +1362,7 @@ def test_a_session_after_an_unknown_give_up_gets_a_fresh_budget(
         return next(statuses, False)
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
 
     logs: list[str] = []
     supervise(
@@ -1266,7 +1386,7 @@ def test_finished_run_writes_a_timestamped_event_log(tmp_path: Path, monkeypatch
         return [None, None, True, False][calls["n"] - 1]
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
 
     logs: list[str] = []
     code = supervise(
@@ -1293,7 +1413,8 @@ def test_unwritable_gate_does_not_stop_the_supervisor(tmp_path: Path, monkeypatc
     clock = Clock()
 
     monkeypatch.setattr(agent_module, "is_running", lambda cfg, quiet=False: False)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    # The real launch runs and captures output; writing it to the blocked .gate must not raise.
+    config = replace(config, launch=[sys.executable, "-c", "print('zen dispatch failed')"])
 
     logs: list[str] = []
     code = supervise(
@@ -1335,7 +1456,7 @@ def test_lock_exists_during_run_and_is_removed_after(tmp_path: Path, monkeypatch
         return calls["n"] in (2, 3)
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
 
     logs: list[str] = []
     code = supervise(config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append)
@@ -1356,7 +1477,12 @@ def test_live_lock_refuses_to_start(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     launches: list[str] = []
 
     monkeypatch.setattr(agent_module, "is_running", lambda cfg, quiet=False: False)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: launches.append(message))
+
+    def fake_launch(cfg: RunConfig, message: str, run_dir: Path | None = None) -> int:
+        launches.append(message)
+        return 0
+
+    monkeypatch.setattr(agent_module, "launch", fake_launch)
 
     logs: list[str] = []
     code = supervise(config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append, alive=lambda pid: True)
@@ -1390,7 +1516,7 @@ def test_stale_lock_is_removed_and_taken_over(tmp_path: Path, monkeypatch: pytes
         return calls["n"] in (2, 3)
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
 
     logs: list[str] = []
     code = supervise(config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append, alive=lambda pid: False)
@@ -1415,7 +1541,12 @@ def test_refuses_to_start_on_the_wrong_branch(tmp_path: Path, monkeypatch: pytes
     launches: list[str] = []
 
     monkeypatch.setattr(agent_module, "is_running", lambda cfg, quiet=False: False)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: launches.append(message))
+
+    def fake_launch(cfg: RunConfig, message: str, run_dir: Path | None = None) -> int:
+        launches.append(message)
+        return 0
+
+    monkeypatch.setattr(agent_module, "launch", fake_launch)
 
     logs: list[str] = []
     code = supervise(config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append)
@@ -1448,13 +1579,14 @@ def test_starts_when_on_the_right_branch(tmp_path: Path, monkeypatch: pytest.Mon
         return calls["n"] in (2, 3)
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
 
     logs: list[str] = []
     code = supervise(config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append)
 
     assert code == 0
     assert logs == [
+        "launched the agent (exit 0)",
         "session 1 ended: 2/2 done, 0 blocked",
         "supervisor stops: all items done",
     ]
@@ -1545,7 +1677,7 @@ def test_newly_ticked_items_record_their_commits(tmp_path: Path, monkeypatch: py
         return calls["n"] in (2, 3)
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
 
     logs: list[str] = []
     code = supervise(config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append)
@@ -1570,7 +1702,7 @@ def test_item_committed_before_the_run_is_not_recorded(tmp_path: Path, monkeypat
         return calls["n"] in (2, 3)
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
 
     logs: list[str] = []
     code = supervise(config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append)
@@ -1602,7 +1734,7 @@ def test_an_item_ticked_before_its_commit_is_recorded_once_the_commit_lands(
         return n in (2, 5)
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
 
     logs: list[str] = []
     code = supervise(config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append)
@@ -1623,7 +1755,7 @@ def test_no_item_limit_when_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         return calls["n"] <= 8
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
     stops: list[RunConfig] = []
     monkeypatch.setattr(agent_module, "stop", lambda cfg: stops.append(cfg))
 
@@ -1651,7 +1783,7 @@ def test_item_past_the_limit_gets_blocked_and_logged(tmp_path: Path, monkeypatch
         return calls["n"] <= 5
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
     stops: list[RunConfig] = []
     monkeypatch.setattr(agent_module, "stop", lambda cfg: stops.append(cfg))
 
@@ -1683,7 +1815,7 @@ def test_item_clock_resets_when_the_next_item_changes(tmp_path: Path, monkeypatc
         return calls["n"] <= 5
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
     stops: list[RunConfig] = []
     monkeypatch.setattr(agent_module, "stop", lambda cfg: stops.append(cfg))
 
@@ -1783,7 +1915,7 @@ def test_item_limit_missing_progress_file_logs_once_and_blocks_when_it_comes_bac
         return calls["n"] <= 7
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
     stops: list[RunConfig] = []
     monkeypatch.setattr(agent_module, "stop", lambda cfg: stops.append(cfg))
 
@@ -1818,7 +1950,7 @@ def test_already_blocked_item_is_not_stopped_again(tmp_path: Path, monkeypatch: 
         return calls["n"] <= 5
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
     stops: list[RunConfig] = []
     monkeypatch.setattr(agent_module, "stop", lambda cfg: stops.append(cfg))
 
@@ -1856,7 +1988,7 @@ def test_a_done_item_is_never_blocked(tmp_path: Path, monkeypatch: pytest.Monkey
         return calls["n"] <= 6
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
     stops: list[RunConfig] = []
     monkeypatch.setattr(agent_module, "stop", lambda cfg: stops.append(cfg))
 
@@ -1951,7 +2083,7 @@ def test_finished_clean_repo_returns_zero_at_once(tmp_path: Path, monkeypatch: p
         return calls["n"] in (2, 3)
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    def fake_launch(cfg: RunConfig, message: str) -> int:
+    def fake_launch(cfg: RunConfig, message: str, run_dir: Path | None = None) -> int:
         launches.append(message)
         return 0
 
@@ -1964,6 +2096,7 @@ def test_finished_clean_repo_returns_zero_at_once(tmp_path: Path, monkeypatch: p
     assert code == 0
     assert launches == [_expected_message(run_dir)]
     assert logs == [
+        "launched the agent (exit 0)",
         "session 1 ended: 2/2 done, 0 blocked",
         "supervisor stops: all items done",
     ]
@@ -1986,7 +2119,7 @@ def test_finished_dirty_repo_gets_exactly_one_more_session(tmp_path: Path, monke
         return calls["n"] in (2, 3, 5)
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    def fake_launch(cfg: RunConfig, message: str) -> int:
+    def fake_launch(cfg: RunConfig, message: str, run_dir: Path | None = None) -> int:
         launches.append(message)
         return 0
 
@@ -2004,8 +2137,10 @@ def test_finished_dirty_repo_gets_exactly_one_more_session(tmp_path: Path, monke
         "PROGRESS-sup.md, then stop."
     )
     assert logs == [
+        "launched the agent (exit 0)",
         "session 1 ended: 2/2 done, 0 blocked",
         "every item is ticked but the repo has uncommitted changes: one.txt",
+        "launched the agent (exit 0)",
         "supervisor stops: all items done",
     ]
 
@@ -2026,7 +2161,7 @@ def test_extra_session_that_starts_slowly_is_waited_for(tmp_path: Path, monkeypa
         return calls["n"] in (2, 3, 6)
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
 
     logs: list[str] = []
     code = supervise(config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append)
@@ -2049,7 +2184,7 @@ def test_still_dirty_after_extra_session_returns_one(tmp_path: Path, monkeypatch
         return calls["n"] in (2, 3, 5)
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    def fake_launch(cfg: RunConfig, message: str) -> int:
+    def fake_launch(cfg: RunConfig, message: str, run_dir: Path | None = None) -> int:
         launches.append(message)
         return 0
 
@@ -2078,7 +2213,7 @@ def test_untracked_file_alone_does_not_count_as_dirty(tmp_path: Path, monkeypatc
         return calls["n"] in (2, 3)
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    def fake_launch(cfg: RunConfig, message: str) -> int:
+    def fake_launch(cfg: RunConfig, message: str, run_dir: Path | None = None) -> int:
         launches.append(message)
         return 0
 
@@ -2091,6 +2226,7 @@ def test_untracked_file_alone_does_not_count_as_dirty(tmp_path: Path, monkeypatc
     assert code == 0
     assert launches == [_expected_message(run_dir)]
     assert logs == [
+        "launched the agent (exit 0)",
         "session 1 ended: 2/2 done, 0 blocked",
         "supervisor stops: all items done",
     ]
@@ -2103,7 +2239,7 @@ def test_crash_in_the_loop_logs_a_traceback_and_reraises(tmp_path: Path, monkeyp
     config, run_dir = _setup(tmp_path, _UNTICKED, max_sessions=5)
     clock = Clock()
 
-    def fake_launch(cfg: RunConfig, message: str) -> int:
+    def fake_launch(cfg: RunConfig, message: str, run_dir: Path | None = None) -> int:
         raise RuntimeError("boom")
 
     monkeypatch.setattr(agent_module, "launch", fake_launch)
@@ -2129,7 +2265,7 @@ def test_fatal_exit_stops_a_running_agent(tmp_path: Path, monkeypatch: pytest.Mo
     clock = Clock()
     stops: list[RunConfig] = []
 
-    def fake_launch(cfg: RunConfig, message: str) -> int:
+    def fake_launch(cfg: RunConfig, message: str, run_dir: Path | None = None) -> int:
         return 7  # outside the ok codes and never starts
 
     monkeypatch.setattr(agent_module, "launch", fake_launch)
@@ -2157,7 +2293,7 @@ def test_fatal_exit_without_stop_warns_that_the_agent_may_still_be_running(
     config = replace(config, session_pattern=r"session (\d+)")  # so the warning can name the session
     clock = Clock()
 
-    def fake_launch(cfg: RunConfig, message: str) -> int:
+    def fake_launch(cfg: RunConfig, message: str, run_dir: Path | None = None) -> int:
         return 7
 
     monkeypatch.setattr(agent_module, "launch", fake_launch)
@@ -2187,7 +2323,7 @@ def test_max_sessions_exit_keeps_polling_until_the_agent_stops(tmp_path: Path, m
         return calls["n"] not in (2, 4, 7)
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
-    monkeypatch.setattr(agent_module, "launch", lambda cfg, message: 0)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
 
     logs: list[str] = []
     code = supervise(

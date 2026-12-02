@@ -80,6 +80,7 @@ Every rule below lives in `supervise()` in `src/nightshift/supervise.py` unless 
   - gate state: `log` (test output), `done` (exit code), `mode` (start, or file plus module) and `command` (the saved command prefix); `state()` in `src/nightshift/gate.py` reads them into pass, fail, running, stale or none.
   - `progress.md`: a copy of the repo progress file refreshed on every supervisor poll (`_refresh_progress_copy`), so a finished run stays finished if cleanup removes the repo file; `read_run_progress` falls back to it.
   - `supervise.jsonl`: one JSON object per supervisor event with timestamp and message, appended by `_log_with_events`; `read_supervisor_events` reads it back for status, watch and report.
+  - `launch.log`: the captured stdout and stderr of every agent launch under a timestamp header, ANSI colour codes stripped (`agent.launch`); when a launch exits with a code outside `launch_ok_codes`, its last non-empty line also reaches the main log as "launch output: ...".
 
 `gate clean` deletes `.gate/` when it exists (`clean` in `src/nightshift/gate.py`).
 

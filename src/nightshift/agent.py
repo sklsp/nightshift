@@ -13,23 +13,85 @@ nightshift does not treat launch output as failure.
 import re
 import subprocess
 import sys
+from datetime import datetime
+from pathlib import Path
 
 from nightshift.config import RunConfig
 
 _STATUS_TIMEOUT_SECONDS = 10
+# ANSI escape sequences (CSI): a launch command may print coloured text, and the logs must stay plain
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 
 class AgentError(ValueError):
     """The agent section of run.toml is missing or invalid."""
 
 
-def launch(config: RunConfig, message: str) -> int:
-    """Run the configured launch command with every {message} replaced; return its exit code."""
+def _strip_ansi(text: str) -> str:
+    """Remove ANSI escape sequences so the logs stay plain text on every platform."""
+    return _ANSI_RE.sub("", text)
+
+
+def launch_log_path(run_dir: Path) -> Path:
+    """Return the .gate file that collects the captured output of every agent launch."""
+    return run_dir / ".gate" / "launch.log"
+
+
+def append_launch_output(run_dir: Path, output: str) -> None:
+    """Append one launch's captured output to .gate/launch.log under a timestamp header.
+
+    The log is for reading the run afterwards; creating .gate or writing it may fail (a read-only
+    machine), and that must never stop the supervisor, so every OSError is swallowed here.
+    """
+    try:
+        path = launch_log_path(run_dir)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().isoformat(timespec="seconds")
+        text = _strip_ansi(output)
+        if not text.endswith("\n"):
+            text += "\n"
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(f"# {stamp}\n{text}")
+    except OSError:
+        pass
+
+
+def launch(config: RunConfig, message: str, *, run_dir: Path | None = None) -> int:
+    """Run the configured launch command with every {message} replaced; return its exit code.
+
+    The command's stdout and stderr are captured instead of passing through to this terminal; when
+    run_dir is given they are appended to .gate/launch.log (see append_launch_output).
+    """
     if not config.launch:
         raise AgentError("missing required key 'agent.launch'")
     command = [arg.replace("{message}", message) for arg in config.launch]
-    result = subprocess.run(command, cwd=config.repo, stdin=subprocess.DEVNULL)
+    result = subprocess.run(
+        command, cwd=config.repo, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace"
+    )
+    if run_dir is not None:
+        append_launch_output(run_dir, result.stdout + result.stderr)
     return result.returncode
+
+
+def last_launch_output_line(run_dir: Path) -> str | None:
+    """Return the last non-empty line of the newest entry in .gate/launch.log, or None when there is none.
+
+    Entries start with a timestamp header line; headers are skipped so an empty launch does not report
+    its own header as output. The file already holds ANSI-stripped text (append_launch_output).
+    """
+    try:
+        lines = launch_log_path(run_dir).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    body_start = 0
+    for index in range(len(lines) - 1, -1, -1):
+        if lines[index].startswith("# "):
+            body_start = index + 1
+            break
+    for line in reversed(lines[body_start:]):
+        if line.strip():
+            return _strip_ansi(line).rstrip()
+    return None
 
 
 def format_exit_code(code: int) -> str:

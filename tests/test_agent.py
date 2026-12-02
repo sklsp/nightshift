@@ -6,7 +6,17 @@ from pathlib import Path
 
 import pytest
 
-from nightshift.agent import AgentError, format_exit_code, is_running, launch, session_id, stop
+from nightshift.agent import (
+    AgentError,
+    _strip_ansi,
+    append_launch_output,
+    format_exit_code,
+    is_running,
+    last_launch_output_line,
+    launch,
+    session_id,
+    stop,
+)
 from nightshift.config import RunConfig
 
 
@@ -54,6 +64,78 @@ def test_launch_returns_nonzero_exit_code(tmp_path: Path) -> None:
     config = _config(tmp_path, launch=[sys.executable, "-c", "import sys; sys.exit(7)"])
 
     assert launch(config, "hello") == 7
+
+
+def test_launch_captures_output_into_gate_log(tmp_path: Path) -> None:
+    config = _config(
+        tmp_path,
+        launch=[
+            sys.executable,
+            "-c",
+            "import sys; print('stdout line'); print('stderr line', file=sys.stderr)",
+        ],
+    )
+    run_dir = tmp_path / "run"
+
+    assert launch(config, "hello", run_dir=run_dir) == 0
+
+    # Both streams are captured into the .gate log instead of passing through to this terminal.
+    text = (run_dir / ".gate" / "launch.log").read_text(encoding="utf-8")
+    assert "stdout line" in text
+    assert "stderr line" in text
+
+
+def test_launch_without_run_dir_writes_no_log(tmp_path: Path) -> None:
+    config = _config(tmp_path, launch=[sys.executable, "-c", "print('hello')"])
+
+    assert launch(config, "hello") == 0
+
+    # Without a run directory nothing is captured; no .gate appears anywhere.
+    assert list(tmp_path.glob(".gate")) == []
+
+
+def test_launch_strips_ansi_from_captured_output(tmp_path: Path) -> None:
+    config = _config(
+        tmp_path,
+        launch=[sys.executable, "-c", "print('\x1b[31mred text\x1b[0m')"],
+    )
+    run_dir = tmp_path / "run"
+
+    assert launch(config, "hello", run_dir=run_dir) == 0
+
+    text = (run_dir / ".gate" / "launch.log").read_text(encoding="utf-8")
+    assert "\x1b[" not in text
+    assert "red text" in text
+
+
+def test_append_launch_output_appends_under_timestamp_header(tmp_path: Path) -> None:
+    run_dir = tmp_path / "run"
+
+    append_launch_output(run_dir, "first\n")
+    append_launch_output(run_dir, "second")  # no trailing newline; one is added
+
+    lines = (run_dir / ".gate" / "launch.log").read_text(encoding="utf-8").splitlines()
+    assert sum(line.startswith("# ") for line in lines) == 2
+    assert "first" in lines and "second" in lines
+
+
+def test_last_launch_output_line_returns_last_non_empty_body_line(tmp_path: Path) -> None:
+    run_dir = tmp_path / "run"
+
+    append_launch_output(run_dir, "old entry\n")
+    append_launch_output(run_dir, "\x1b[32mgreen\x1b[0m\n\n")  # trailing blank line is skipped
+
+    assert last_launch_output_line(run_dir) == "green"
+
+
+def test_last_launch_output_line_without_file_is_none(tmp_path: Path) -> None:
+    run_dir = tmp_path / "run"
+
+    assert last_launch_output_line(run_dir) is None
+
+
+def test_strip_ansi_removes_escape_sequences() -> None:
+    assert _strip_ansi("\x1b[31mred\x1b[0m and \x1b[1mbold\x1b[22m") == "red and bold"
 
 
 def test_is_running_matches_pattern(tmp_path: Path) -> None:
