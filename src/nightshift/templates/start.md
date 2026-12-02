@@ -53,6 +53,9 @@ $protected
 - **Never kill processes by name** (no `Stop-Process -Name python`, `taskkill /IM python.exe`, `pkill python`): that also
   kills the supervisor that keeps this run alive and the user's own programs. Stop only a process you started yourself,
   by the pid you saved when you started it.
+- **Leave nothing running:** before you tick an item, stop every process you started for it (a dev server, a watcher)
+  by its pid. Never bind a server to 0.0.0.0 or another public address; use 127.0.0.1.
+- **Nothing extra:** never add links, credit lines, brand or domain names, or texts that the item does not ask for.
 - **Never push** (no `git push`, no new remote branches): the operator reviews, rebases and pushes after the run.
 - **Text:** no em dashes or en dashes anywhere, in code, docs or commit messages. Plain, short English.
 - **Never** run git checkout, switch, branch, merge, rebase, stash, reset, restore, clean or push.

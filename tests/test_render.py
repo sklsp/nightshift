@@ -259,6 +259,15 @@ def test_start_file_has_never_kill_by_name_rule(tmp_path: Path) -> None:
     assert "`Stop-Process -Name python`" in text
     assert "`taskkill /IM python.exe`" in text
     assert "`pkill python`" in text
+
+
+def test_start_file_has_leave_nothing_running_and_nothing_extra_rules(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    render_run(_config(tmp_path), _items(), out)
+    text = (out / "00-start.md").read_text(encoding="utf-8")
+    assert "**Leave nothing running:**" in text
+    assert "Never bind a server to 0.0.0.0" in text
+    assert "**Nothing extra:** never add links, credit lines, brand or domain names" in text
     assert "by the pid you saved when you started it." in text
 
 
