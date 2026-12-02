@@ -176,3 +176,48 @@ def test_every_documented_command_is_real() -> None:
                     f"{path.name}:{number} shows `nightshift gate {gate_sub}` "
                     "but the gate has no such subcommand"
                 )
+
+
+def test_readme_describes_the_031_behaviours() -> None:
+    """README.md describes the 0.31.x supervisor behaviours and the two new start rules."""
+    text = _read(README)
+    checks = (
+        ("line endings", "the line-ending rule for uncommitted work"),
+        ("could not block", "the missing-progress fallback of the item limit"),
+        ("atomically", "atomic writes of the progress file"),
+        ("supervisor stops:", "the final stop line every exit logs"),
+        ("left running behind the supervisor", "the agent check before an unfinished exit"),
+        ("leave nothing running", "the leave-nothing-running start rule"),
+        ("nothing extra", "the nothing-extra start rule"),
+    )
+    for needle, what in checks:
+        assert needle in text, f"README.md no longer describes {what}"
+
+
+def _readme_new_paragraphs() -> str:
+    """The README paragraphs that describe the 0.31.x behaviours and the new start rules."""
+    starts = (
+        "A tracked change whose only difference",
+        "When the per-item time limit tries to block",
+        "The progress file is written atomically",
+        "Every exit ends with one final",
+        "Before an unfinished exit the agent is checked",
+        "The start spec also carries the rules",
+    )
+    return "\n".join(line for line in _read(README).splitlines() if line.startswith(starts))
+
+
+def test_readme_new_text_cites_names_that_exist_in_source() -> None:
+    """Every backticked name in the new README paragraphs is a module, function or subcommand."""
+    src_dir = ROOT / "src" / "nightshift"
+    blob = "\n".join(path.read_text(encoding="utf-8") for path in sorted(src_dir.glob("*.py")))
+    top, gate = _all_subcommands()
+    known = (
+        {path.stem for path in src_dir.glob("*.py")}
+        | set(re.findall(r"\bdef ([A-Za-z_][A-Za-z0-9_]*)\s*\(", blob))
+        | top
+        | gate
+    )
+    cited = set(re.findall(r"`([a-z_][a-z0-9_]*)`", _readme_new_paragraphs()))
+    missing = sorted(cited - known)
+    assert not missing, f"README.md cites names that exist nowhere in src/nightshift: {missing}"
