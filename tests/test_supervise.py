@@ -1466,9 +1466,9 @@ def _git_commit(repo: Path, file_name: str, text: str, message: str) -> tuple[st
     env = dict(
         os.environ,
         GIT_AUTHOR_NAME="nightshift test",
-        GIT_AUTHOR_EMAIL="test@nightshift.local",
+        GIT_AUTHOR_EMAIL="test@example.com",
         GIT_COMMITTER_NAME="nightshift test",
-        GIT_COMMITTER_EMAIL="test@nightshift.local",
+        GIT_COMMITTER_EMAIL="test@example.com",
     )
     subprocess.run(
         ["git", "add", file_name], cwd=repo, check=True, capture_output=True, text=True, stdin=subprocess.DEVNULL
@@ -1500,9 +1500,9 @@ def _commit_bytes(repo: Path, file_name: str, data: bytes, message: str) -> None
     env = dict(
         os.environ,
         GIT_AUTHOR_NAME="nightshift test",
-        GIT_AUTHOR_EMAIL="test@nightshift.local",
+        GIT_AUTHOR_EMAIL="test@example.com",
         GIT_COMMITTER_NAME="nightshift test",
-        GIT_COMMITTER_EMAIL="test@nightshift.local",
+        GIT_COMMITTER_EMAIL="test@example.com",
     )
     subprocess.run(
         ["git", "add", file_name],

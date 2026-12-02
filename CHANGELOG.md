@@ -55,7 +55,7 @@
 
 - unblock: new command removes the BLOCKED marker from one item's unticked line in PROGRESS-<name>.md and prints the rewritten line; it refuses with exit 1 while a live supervisor holds the repo lock or when the progress file is missing, the item is not on it, or it is not marked
 - git: run_git decodes git output as UTF-8 with errors="replace", so file contents and commit messages no longer depend on the locale code page
-- docs: README Track record now totals today's forty-eight runs across Iris, Sparton and nightshift itself (48 runs, 104/104 items, 27 h 4 min, 58 sessions, 7 warnings) and names the pre-supervisor-log runs that are not counted
+- docs: README Track record now totals today's forty-eight runs across project A, project B and nightshift itself (48 runs, 104/104 items, 27 h 4 min, 58 sessions, 7 warnings) and names the pre-supervisor-log runs that are not counted
 - supervise: when every item is ticked but tracked files are still uncommitted (untracked lines and the progress file do not count), the supervisor launches exactly one more session to commit that work and returns 1 with a human-facing log line if it stays dirty
 
 ## [0.22.0] - 2026-11-21
@@ -87,13 +87,13 @@
 ## [0.18.0] - 2026-11-19
 
 - history: new command prints one row per run dir plus a total line across several runs, reusing report's numbers for items, run time, sessions and warnings; missing dirs are noted and skipped
-- README: Track record section with the total line from eleven real runs on another project (Iris)
+- README: Track record section with the total line from eleven real runs on a second project
 - release: version 0.18.0 and this changelog
 
 ## [0.17.2] - 2026-11-19
 
 - template: start spec gains a rule that never kills processes by name (Stop-Process -Name python, taskkill /IM python.exe and pkill python all kill the supervisor and watch too); stop only what you started, by the pid you saved
-- lessons: new "Never kill by name" section with what happened in the Iris run and the rule
+- lessons: new "Never kill by name" section with what happened in a project A run and the rule
 - release: version 0.17.2 and this changelog
 
 ## [0.17.1] - 2026-11-19
@@ -119,7 +119,7 @@
 - gate: start takes extra arguments for the test command after a literal -- (for example --durations=25); they apply to this one gate only and the rendered start spec shows the form
 - report: reads progress through the .gate copy when cleanup removed the repo file, says 'progress file missing' instead of 0/0 when neither exists, and limits commits to the run's range so a later run reusing the prefix never shows up
 - commits: new [run] base key names the range base as a branch or commit; when unset, merge-base with run.branch if it differs from the current branch, else main or master (or their origin copies) when present and not HEAD itself, else the first commit; documented in init's example and the README table
-- release: version 0.16.0 and this changelog; all three fixes came from real Iris runs (findings 3 to 5)
+- release: version 0.16.0 and this changelog; all three fixes came from real project A runs (findings 3 to 5)
 
 ## 0.15.0
 
@@ -156,7 +156,7 @@
 
 - watch: when an item finishes, watch polls one last time before ending, so a commit made after progress finished (the final tick) is printed before the finished line
 - supervise: new [agent] launch_ok_codes lists exit codes of the launch command that are not worth a log line; Cline exits with code 1 even when the session starts fine, and every other code is logged as before
-- release: version 0.12.1 and this changelog; both fixes came from the first runs nightshift drove alone (two Iris runs on 2026-11-16)
+- release: version 0.12.1 and this changelog; both fixes came from the first runs nightshift drove alone (two project A runs on 2026-11-16)
 
 ## 0.12.0
 
@@ -202,7 +202,7 @@
 - agent: a failed status check is unknown, not stopped (is_running returns None instead of False when the command fails or times out)
 - supervise: an unreadable status never ends a session; unknown polls are retried up to [agent] status_retry_polls before the session is treated as ended, and recovery is logged
 - supervise: a failed agent launch is retried after a backoff that doubles each time (capped at 15 minutes) and never counts as an empty session; [agent] max_launch_failures consecutive failures end the run with exit code 2
-- release: version 0.7.0 and this changelog; all three supervisor changes came from the second dogfood run (Sparton run 13), where Windows refused to start new processes for a while
+- release: version 0.7.0 and this changelog; all three supervisor changes came from the second dogfood run (project B run 13), where Windows refused to start new processes for a while
 
 ## 0.6.0
 
