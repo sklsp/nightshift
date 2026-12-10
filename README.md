@@ -70,7 +70,7 @@ Python 3.11 or newer; no other dependencies. This puts `nightshift` on your PATH
    nightshift doctor myrun
    ```
 
-   When `agent.stop` uses `{session}`, doctor runs the status command once and says which session the stop would end, or warns when the pattern matches nothing.
+   When `agent.stop` uses `{session}`, doctor runs the status command once and says which session the stop would end, or notes when the pattern matches nothing yet; that is normal before this run's first session.
 
 4. Render the run files:
 

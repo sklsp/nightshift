@@ -458,7 +458,9 @@ def _doctor(run_dir: Path) -> int:
         if session:
             print(f"ok   stop would end session {session}")
         elif output is not None:
-            print("warn stop: session_pattern matches nothing in the status output")
+            print("note stop: session_pattern matches nothing in the status output yet; "
+                  "that is normal before this run's first session (the newest session is another repo's); "
+                  "run doctor again after the first launch to check it")
 
     # Check for -q passed twice (check.test and repo pytest config addopts)
     test_args = config.test or []

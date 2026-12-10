@@ -1,0 +1,2 @@
+- [x] N1. doctor says the no-match case is normal before the first session (430 passed in 56.63s)
+- [ ] N2. N2 the doctor test helper writes the test command as a TOML-safe string
