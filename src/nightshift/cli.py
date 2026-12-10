@@ -664,14 +664,6 @@ def _print_supervisor_events(run_dir: Path) -> None:
         print(f"  {time_part} {event['msg']}")
 
 
-def _repo_lock_holder(config: RunConfig) -> str | None:
-    """Return what a live lock holder reported in its run field, or None when no supervisor holds the lock.
-
-    An empty string means an old nightshift wrote the lock without a run key: held by an unknown run.
-    """
-    return supervisor_lock_holder_run(config.repo)
-
-
 def _supervisor_state(config: RunConfig, run_dir: Path) -> tuple[bool, str | None]:
     """Return (running, holder_path) for one lock read; the status text and JSON both use it.
 
@@ -681,7 +673,7 @@ def _supervisor_state(config: RunConfig, run_dir: Path) -> tuple[bool, str | Non
     keep using supervisor_lock_held: they must refuse while ANY supervisor holds the repo lock.
     holder_path is None with no live lock, "" for an unknown-run lock, otherwise the holder's path.
     """
-    holder = _repo_lock_holder(config)
+    holder = supervisor_lock_holder_run(config.repo)
     if holder is None:
         return False, None
     if holder == "":

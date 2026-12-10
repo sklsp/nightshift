@@ -223,15 +223,7 @@ def supervisor_lock_held(
 
     A missing or unreadable lock counts as not held; supervise treats such a lock as stale and takes it over.
     """
-    path = _lock_path(repo, git_dir)
-    if path is None or not path.is_file():
-        return False
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        pid = int(data["pid"])
-    except (OSError, TypeError, ValueError, KeyError):
-        return False
-    return alive(pid)
+    return supervisor_lock_holder_run(repo, alive=alive, git_dir=git_dir) is not None
 
 
 def supervisor_lock_holder_run(
