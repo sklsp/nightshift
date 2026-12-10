@@ -15,7 +15,7 @@ Agent terminals kill commands that run longer than about 30 seconds, but a real 
 Some agents cancel a session that repeats one tool call five times in a row. `gate wait` takes a call number (1, 2, 3, ...) so no two consecutive commands are identical; the number changes on purpose and must keep changing.
 
 ## Never -q twice
-pytest hides its summary line when run with -qq, and the gate needs that line to count passed tests. A gated run without a summary line fails even when every test passes, which cost one whole night once. One -q is fine; two is not.
+pytest hides its summary line when run with -qq, and the gate needs that line to count passed tests. A gated run without a summary line fails even when every test passes, which cost one whole night once. One -q is fine; two is not. Doctor now warns about it: if check.test passes -q and the repo's pytest config also adds -q in addopts, doctor prints one warning line naming both places and telling you to drop one.
 
 ## --cov, not --cov=<module>
 Pointing pytest-cov at a module imports it before the tests do, which broke a SQLAlchemy C extension in a real run. The gate therefore runs plain `--cov` and finds the module's line in the report afterwards.

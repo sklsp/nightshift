@@ -1,11 +1,13 @@
 """Command line interface for nightshift."""
 
 import argparse
+import configparser
 import json
 import os
 import re
 import shutil
 import sys
+import tomllib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -458,12 +460,56 @@ def _doctor(run_dir: Path) -> int:
         elif output is not None:
             print("warn stop: session_pattern matches nothing in the status output")
 
+    # Check for -q passed twice (check.test and repo pytest config addopts)
+    test_args = config.test or []
+    has_pytest = any(arg.endswith("pytest") or arg.endswith("pytest.exe") for arg in test_args) or \
+                 ("-m" in test_args and "pytest" in test_args)
+
+    if has_pytest:
+        quiet_in_test = any(arg == "-q" or arg == "-qq" or arg == "--quiet" for arg in test_args)
+
+        if quiet_in_test:
+            # Look for pytest config files that might also set -q
+            repo_path = Path(config.repo)
+            addopts_file = _find_pytest_addopts_with_quiet(repo_path)
+
+            if addopts_file is not None:
+                msg = (f"warn test: -q is passed twice (check.test and {addopts_file.name} "
+                       f"addopts); pytest -qq hides the summary line the gate reads, drop one")
+                print(msg)
+
     if config.wait_seconds < config.timeout_hint_seconds:
         report("timing", True)
     else:
         report("timing", False, "lower check.wait_seconds below check.timeout_hint_seconds")
 
     return 0 if problems == 0 else 1
+
+
+def _find_pytest_addopts_with_quiet(repo: Path) -> Path | None:
+    """The first pytest config file in repo whose addopts holds -q, -qq or --quiet; None when there is none.
+
+    A missing, unreadable or broken file counts as "no -q": the doctor warns, it never crashes on this."""
+    quiet = {"-q", "-qq", "--quiet"}
+    for name, section in (("pyproject.toml", "tool.pytest.ini_options"), ("pytest.ini", "pytest"),
+                          ("tox.ini", "pytest"), ("setup.cfg", "tool:pytest")):
+        path = repo / name
+        try:
+            if name == "pyproject.toml":
+                table = tomllib.loads(path.read_text(encoding="utf-8"))
+                for part in section.split("."):
+                    table = table.get(part, {})
+                raw = table.get("addopts", "") if isinstance(table, dict) else ""
+            else:
+                parser = configparser.ConfigParser(interpolation=None)
+                parser.read_string(path.read_text(encoding="utf-8"))
+                raw = parser.get(section, "addopts", fallback="")
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, configparser.Error):
+            continue
+        parts = raw if isinstance(raw, list) else [raw]
+        if quiet & {opt for part in parts if isinstance(part, str) for opt in part.split()}:
+            return path
+    return None
 
 
 def _repo_check(repo: Path) -> tuple[bool, str] | None:
