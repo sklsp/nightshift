@@ -297,3 +297,94 @@ def test_doctor_stop_without_session_prints_no_line(tmp_path: Path, capsys: pyte
         "ok: agent status",
         "ok: timing",
     ]
+
+
+def _write_pyproject_with_quiet(repo: Path, addopts: str = "-q") -> None:
+    """Create a pyproject.toml with pytest addopts containing -q."""
+    (repo / "pyproject.toml").write_text(
+        f'[tool.pytest.ini_options]\naddopts = "{addopts}"\n',
+        encoding="utf-8",
+    )
+
+
+def _rewrite_test_words(run_dir: Path, words: list[str]) -> None:
+    """Replace the test command in run.toml with different args."""
+    old = f"test = {_test_words()!r}\n"
+    new = f"test = {words!r}\n"
+    _rewrite_toml(run_dir, old.rstrip(), new.rstrip())
+
+
+def test_doctor_warns_when_q_in_check_test_and_pyproject_addopts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Doctor warns when check.test passes -q and pyproject.toml also adds -q."""
+    run_dir = _healthy_run(tmp_path)
+    repo_path = tmp_path / "repo"
+
+    # Write pyproject.toml with addopts = "-q"
+    _write_pyproject_with_quiet(repo_path, "-q")
+
+    # check.test already has -q from _test_words()
+    code = main(["doctor", str(run_dir)])
+
+    lines = capsys.readouterr().out.splitlines()
+    assert code == 0  # warning does not change exit code
+    expected = ("warn test: -q is passed twice (check.test and pyproject.toml "
+                "addopts); pytest -qq hides the summary line the gate reads, drop one")
+    assert expected in lines
+
+
+def test_doctor_no_warning_when_q_only_in_check_test(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Doctor does not warn when check.test has -q but repo config has no addopts."""
+    run_dir = _healthy_run(tmp_path)
+
+    # No pyproject.toml or other config with addopts
+    code = main(["doctor", str(run_dir)])
+
+    lines = capsys.readouterr().out.splitlines()
+    assert code == 0
+    assert not any("warn test" in line for line in lines)
+
+
+def test_doctor_warns_when_q_in_pytest_ini_addopts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Doctor warns when check.test passes -q and pytest.ini has addopts = -q."""
+    run_dir = _healthy_run(tmp_path)
+    repo_path = tmp_path / "repo"
+
+    # Write pytest.ini with [pytest] section and addopts = -q
+    (repo_path / "pytest.ini").write_text(
+        "[pytest]\naddopts = -q\n",
+        encoding="utf-8",
+    )
+
+    code = main(["doctor", str(run_dir)])
+
+    lines = capsys.readouterr().out.splitlines()
+    assert code == 0
+    expected = ("warn test: -q is passed twice (check.test and pytest.ini "
+                "addopts); pytest -qq hides the summary line the gate reads, drop one")
+    assert expected in lines
+
+
+def test_doctor_broken_pyproject_toml_gives_no_crash_and_no_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Doctor does not crash and gives no warning when pyproject.toml is broken."""
+    run_dir = _healthy_run(tmp_path)
+    repo_path = tmp_path / "repo"
+
+    # Write broken TOML (missing closing bracket, invalid syntax)
+    (repo_path / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options\naddopts = "-q"',  # missing ]
+        encoding="utf-8",
+    )
+
+    code = main(["doctor", str(run_dir)])
+
+    lines = capsys.readouterr().out.splitlines()
+    assert code == 0  # no crash, just continues normally
+    assert not any("warn test" in line for line in lines)

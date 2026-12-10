@@ -458,12 +458,88 @@ def _doctor(run_dir: Path) -> int:
         elif output is not None:
             print("warn stop: session_pattern matches nothing in the status output")
 
+    # Check for -q passed twice (check.test and repo pytest config addopts)
+    test_args = config.test or []
+    has_pytest = any(arg.endswith("pytest") or arg.endswith("pytest.exe") for arg in test_args) or \
+                 ("-m" in test_args and "pytest" in test_args)
+
+    if has_pytest:
+        quiet_in_test = any(arg == "-q" or arg == "-qq" or arg == "--quiet" for arg in test_args)
+
+        if quiet_in_test:
+            # Look for pytest config files that might also set -q
+            repo_path = Path(config.repo)
+            addopts_file = _find_pytest_addopts_with_quiet(repo_path)
+
+            if addopts_file is not None:
+                msg = (f"warn test: -q is passed twice (check.test and {addopts_file.name} "
+                       f"addopts); pytest -qq hides the summary line the gate reads, drop one")
+                print(msg)
+
     if config.wait_seconds < config.timeout_hint_seconds:
         report("timing", True)
     else:
         report("timing", False, "lower check.wait_seconds below check.timeout_hint_seconds")
 
     return 0 if problems == 0 else 1
+
+
+def _find_pytest_addopts_with_quiet(repo: Path) -> Path | None:
+    """Find the first pytest config file that has addopts with -q, --quiet or -qq."""
+    import tomllib
+
+    configs = [
+        ("pyproject.toml", ["tool.pytest.ini_options"]),
+        ("pytest.ini", ["pytest"]),
+        ("tox.ini", ["pytest"]),
+        ("setup.cfg", ["tool:pytest"]),
+    ]
+
+    for filename, sections in configs:
+        path = repo / filename
+        if not path.is_file():
+            continue
+
+        try:
+            text = path.read_text(encoding="utf-8")
+
+            # Parse TOML files (pyproject.toml)
+            if filename.endswith(".toml"):
+                data = tomllib.loads(text)
+                for section_path in sections:
+                    parts = section_path.split(".")
+                    current = data
+                    try:
+                        for part in parts:
+                            current = current[part]
+                        addopts = current.get("addopts")
+                        if addopts is not None:
+                            # addopts can be string or list
+                            opts = [addopts] if isinstance(addopts, str) else addopts
+                            if any(opt.strip() in ("-q", "-qq", "--quiet") for opt in opts):
+                                return path
+                    except (KeyError, TypeError):
+                        continue
+
+            # Parse INI files (pytest.ini, tox.ini, setup.cfg)
+            elif filename.endswith(".ini") or filename == "setup.cfg":
+                import configparser
+                config_parser = configparser.ConfigParser()
+                config_parser.read(path)
+
+                for section in sections:
+                    if config_parser.has_section(section):
+                        addopts_str = config_parser.get(section, "addopts", fallback=None)
+                        if addopts_str:
+                            opts = [opt.strip() for opt in addopts_str.split()]
+                            if any(opt in ("-q", "-qq", "--quiet") for opt in opts):
+                                return path
+
+        except Exception:
+            # Any read or parse error means no warning, not a crash
+            continue
+
+    return None
 
 
 def _repo_check(repo: Path) -> tuple[bool, str] | None:
