@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## [0.31.5] - 2026-12-10
+
+- doctor: warns when check.test passes -q and the repo's pytest addopts (pyproject.toml, pytest.ini, tox.ini or setup.cfg) also adds -q; pytest -qq hides the summary line the gate reads. A warning only, the exit code stays the same
+
 ## [0.31.4] - 2026-12-02
 
 - supervise, agent: the launch command's own stdout and stderr go to <run dir>/.gate/launch.log (ANSI colours stripped) instead of the supervisor's output; the main log gets "launched the agent (exit N)" and, only when the code is not in launch_ok_codes, "launch output: <last line>"

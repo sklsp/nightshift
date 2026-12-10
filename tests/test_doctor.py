@@ -388,3 +388,14 @@ def test_doctor_broken_pyproject_toml_gives_no_crash_and_no_warning(
     lines = capsys.readouterr().out.splitlines()
     assert code == 0  # no crash, just continues normally
     assert not any("warn test" in line for line in lines)
+
+
+def test_doctor_warns_when_pyproject_addopts_holds_q_among_other_options(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """addopts is usually several options in one string; -q among them still counts."""
+    run_dir = _healthy_run(tmp_path)
+    _write_pyproject_with_quiet(tmp_path / "repo", "-q --tb=short")
+
+    assert main(["doctor", str(run_dir)]) == 0
+    assert any(line.startswith("warn test: -q is passed twice") for line in capsys.readouterr().out.splitlines())

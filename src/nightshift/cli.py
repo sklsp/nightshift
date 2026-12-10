@@ -1,11 +1,13 @@
 """Command line interface for nightshift."""
 
 import argparse
+import configparser
 import json
 import os
 import re
 import shutil
 import sys
+import tomllib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -485,60 +487,28 @@ def _doctor(run_dir: Path) -> int:
 
 
 def _find_pytest_addopts_with_quiet(repo: Path) -> Path | None:
-    """Find the first pytest config file that has addopts with -q, --quiet or -qq."""
-    import tomllib
+    """The first pytest config file in repo whose addopts holds -q, -qq or --quiet; None when there is none.
 
-    configs = [
-        ("pyproject.toml", ["tool.pytest.ini_options"]),
-        ("pytest.ini", ["pytest"]),
-        ("tox.ini", ["pytest"]),
-        ("setup.cfg", ["tool:pytest"]),
-    ]
-
-    for filename, sections in configs:
-        path = repo / filename
-        if not path.is_file():
-            continue
-
+    A missing, unreadable or broken file counts as "no -q": the doctor warns, it never crashes on this."""
+    quiet = {"-q", "-qq", "--quiet"}
+    for name, section in (("pyproject.toml", "tool.pytest.ini_options"), ("pytest.ini", "pytest"),
+                          ("tox.ini", "pytest"), ("setup.cfg", "tool:pytest")):
+        path = repo / name
         try:
-            text = path.read_text(encoding="utf-8")
-
-            # Parse TOML files (pyproject.toml)
-            if filename.endswith(".toml"):
-                data = tomllib.loads(text)
-                for section_path in sections:
-                    parts = section_path.split(".")
-                    current = data
-                    try:
-                        for part in parts:
-                            current = current[part]
-                        addopts = current.get("addopts")
-                        if addopts is not None:
-                            # addopts can be string or list
-                            opts = [addopts] if isinstance(addopts, str) else addopts
-                            if any(opt.strip() in ("-q", "-qq", "--quiet") for opt in opts):
-                                return path
-                    except (KeyError, TypeError):
-                        continue
-
-            # Parse INI files (pytest.ini, tox.ini, setup.cfg)
-            elif filename.endswith(".ini") or filename == "setup.cfg":
-                import configparser
-                config_parser = configparser.ConfigParser()
-                config_parser.read(path)
-
-                for section in sections:
-                    if config_parser.has_section(section):
-                        addopts_str = config_parser.get(section, "addopts", fallback=None)
-                        if addopts_str:
-                            opts = [opt.strip() for opt in addopts_str.split()]
-                            if any(opt in ("-q", "-qq", "--quiet") for opt in opts):
-                                return path
-
-        except Exception:
-            # Any read or parse error means no warning, not a crash
+            if name == "pyproject.toml":
+                table = tomllib.loads(path.read_text(encoding="utf-8"))
+                for part in section.split("."):
+                    table = table.get(part, {})
+                raw = table.get("addopts", "") if isinstance(table, dict) else ""
+            else:
+                parser = configparser.ConfigParser(interpolation=None)
+                parser.read_string(path.read_text(encoding="utf-8"))
+                raw = parser.get(section, "addopts", fallback="")
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, configparser.Error):
             continue
-
+        parts = raw if isinstance(raw, list) else [raw]
+        if quiet & {opt for part in parts if isinstance(part, str) for opt in part.split()}:
+            return path
     return None
 
 

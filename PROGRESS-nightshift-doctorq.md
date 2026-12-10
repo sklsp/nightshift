@@ -1,1 +1,0 @@
-- [x] D1. doctor warns when check.test passes -q and the repo's pytest config also adds -q (429 passed in 55.68s)
