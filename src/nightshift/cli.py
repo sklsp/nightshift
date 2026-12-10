@@ -25,7 +25,13 @@ from nightshift.render import RenderError, render_run
 from nightshift.report import build_report, format_minutes
 from nightshift.review import build_review
 from nightshift.status import current_item_seconds
-from nightshift.supervise import read_supervisor_events, supervise, supervisor_lock_held, unmark_item_blocked
+from nightshift.supervise import (
+    read_supervisor_events,
+    supervise,
+    supervisor_lock_held,
+    supervisor_lock_holder_run,
+    unmark_item_blocked,
+)
 from nightshift.watch import watch
 
 _EXAMPLE_RUN_TOML = """\
@@ -658,6 +664,40 @@ def _print_supervisor_events(run_dir: Path) -> None:
         print(f"  {time_part} {event['msg']}")
 
 
+def _supervisor_state(config: RunConfig, run_dir: Path) -> tuple[bool, str | None]:
+    """Return (running, holder_path) for one lock read; the status text and JSON both use it.
+
+    Running is true for this run's own lock and for an unknown-run (old) lock, which is the safe
+    answer; another live run's lock is reported as not running with its path instead. Both paths are
+    compared resolved and normcased so Windows case differences do not matter. finish and unblock
+    keep using supervisor_lock_held: they must refuse while ANY supervisor holds the repo lock.
+    holder_path is None with no live lock, "" for an unknown-run lock, otherwise the holder's path.
+    """
+    holder = supervisor_lock_holder_run(config.repo)
+    if holder is None:
+        return False, None
+    if holder == "":
+        # an old nightshift wrote no run key; say running rather than guess wrongly
+        return True, ""
+    try:
+        same = os.path.normcase(os.path.realpath(holder)) == os.path.normcase(os.path.realpath(run_dir))
+    except OSError:
+        same = False
+    if same:
+        return True, holder
+    return False, holder
+
+
+def _status_supervisor_line(config: RunConfig, run_dir: Path) -> str:
+    """Build the one supervisor line of status text from the lock read."""
+    running, holder = _supervisor_state(config, run_dir)
+    if running:
+        return "supervisor: running"
+    if holder is None:
+        return "supervisor: not running"
+    return f"supervisor: not running (the repo is locked by another run: {holder})"
+
+
 def _status(run_dir: Path, as_json: bool = False) -> int:
     """Print a one-screen summary of the run and exit 0."""
     try:
@@ -691,10 +731,7 @@ def _status(run_dir: Path, as_json: bool = False) -> int:
         print(f"on {config.prefix}{progress.next_item} for {format_minutes(seconds)}")
 
     print(last_gate_line(run_dir))
-    if supervisor_lock_held(config.repo):
-        print("supervisor: running")
-    else:
-        print("supervisor: not running")
+    print(_status_supervisor_line(config, run_dir))
     _print_commits(config.repo)
     _print_supervisor_events(run_dir)
     return 0
@@ -729,6 +766,7 @@ def _status_payload(run_dir: Path, config: RunConfig, progress: Progress, progre
         next_title = _next_title(progress_path, config.prefix, next_item)
     seconds = current_item_seconds(run_dir, config, progress)
     events = read_supervisor_events(run_dir)
+    _running, _holder = _supervisor_state(config, run_dir)
     return {
         "name": config.name,
         "total": progress.total,
@@ -741,8 +779,12 @@ def _status_payload(run_dir: Path, config: RunConfig, progress: Progress, progre
         "gate": state(run_dir),
         "commits": _commit_dicts(config.repo) or [],
         "events": events[-5:],
-        # true when a live supervisor holds the repo lock; updated is the last event's time, null when there are none
-        "supervisor_running": supervisor_lock_held(config.repo),
+        # true only for this run's own live lock and for an old lock that names no run (the safe
+        # answer); repo_lock_run is the holder's path when a live supervisor holds the lock, null
+        # with no live lock or an unknown-run lock; updated is the last event's time, null when
+        # there are none
+        "supervisor_running": _running,
+        "repo_lock_run": _holder if _holder else None,
         "updated": None if not events else events[-1]["t"],
     }
 
