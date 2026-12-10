@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## [0.31.7] - 2026-12-10
+
+- status: says running only for the run that holds the repo lock; a live lock from another run prints "supervisor: not running (the repo is locked by another run: <its path>)", an old lock without a run key still counts as running, and --json adds repo_lock_run with the holder's path or null
+
 ## [0.31.6] - 2026-12-10
 
 - doctor: when agent.stop uses {session} and session_pattern matches nothing, doctor notes that this is normal before the run's first session instead of warning; a note only, the exit code stays the same

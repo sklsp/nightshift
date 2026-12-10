@@ -124,6 +124,7 @@ def test_status_json_with_progress(tmp_path: Path, capsys: pytest.CaptureFixture
         "commits",
         "events",
         "supervisor_running",
+        "repo_lock_run",
         "updated",
     }
     assert payload["name"] == "st"
@@ -163,6 +164,7 @@ def test_status_json_fresh_run(tmp_path: Path, capsys: pytest.CaptureFixture[str
         "commits",
         "events",
         "supervisor_running",
+        "repo_lock_run",
         "updated",
     }
     assert payload["name"] == "st"
@@ -177,14 +179,148 @@ def test_status_json_fresh_run(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert payload["events"] == []
     # no lock file and no event lines: the supervisor is not running and nothing was updated
     assert payload["supervisor_running"] is False
+    assert payload["repo_lock_run"] is None
     assert payload["updated"] is None
+
+
+def _dead_pid() -> int:
+    """Return the pid of a process that has already exited, like the lock tests in test_finish.py."""
+    process = subprocess.Popen([sys.executable, "-c", "pass"])
+    process.wait()
+    return process.pid
+
+
+def test_status_reports_this_runs_own_live_supervisor_as_running(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A live lock naming this run dir must report running in text and JSON."""
+    if shutil.which("git") is None:
+        pytest.skip("git not on PATH")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init")
+    run_dir = _make_run(tmp_path, repo)
+    # A live lock naming THIS run dir; the pid is this test process, so it is alive.
+    (repo / ".git" / "nightshift-supervise.lock").write_text(
+        json.dumps({"pid": os.getpid(), "run": str(run_dir)}), encoding="utf-8"
+    )
+
+    assert main(["status", str(run_dir)]) == 0
+    out = capsys.readouterr().out
+    # This run's own lock is the running case.
+    assert "supervisor: running" in out
+
+    assert main(["status", str(run_dir), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["supervisor_running"] is True
+    # The holder's path, exactly as the lock file names it.
+    assert payload["repo_lock_run"] == str(run_dir)
+
+
+def test_status_reports_another_runs_live_lock(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A live lock from another run must name that run and report supervisor_running false with repo_lock_run set."""
+    if shutil.which("git") is None:
+        pytest.skip("git not on PATH")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init")
+    other_run = tmp_path / "other-run"
+    other_run.mkdir()
+    run_dir = _make_run(tmp_path, repo)
+    # A live lock naming a different run dir; the pid is this test process, so it is alive.
+    (repo / ".git" / "nightshift-supervise.lock").write_text(
+        json.dumps({"pid": os.getpid(), "run": str(other_run)}), encoding="utf-8"
+    )
+
+    assert main(["status", str(run_dir)]) == 0
+    out = capsys.readouterr().out
+    # The other run's path must appear in the supervisor line.
+    assert f"supervisor: not running (the repo is locked by another run: {other_run})" in out
+
+    assert main(["status", str(run_dir), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["supervisor_running"] is False
+    assert payload["repo_lock_run"] == str(other_run)
+
+
+def test_status_json_repo_lock_run_is_null_without_a_live_lock(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no live lock the JSON must report repo_lock_run null and supervisor_running false."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".git").mkdir()
+    run_dir = _make_run(tmp_path, repo)
+
+    assert main(["status", str(run_dir), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["supervisor_running"] is False
+    assert payload["repo_lock_run"] is None
+
+
+def test_status_reports_an_old_lock_as_running(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An old lock without a run key must report running (the safe answer) and repo_lock_run null."""
+    if shutil.which("git") is None:
+        pytest.skip("git not on PATH")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init")
+    run_dir = _make_run(tmp_path, repo)
+    # An old nightshift wrote a lock with no run key; the pid is this test process, so it is alive.
+    (repo / ".git" / "nightshift-supervise.lock").write_text(
+        json.dumps({"pid": os.getpid()}), encoding="utf-8"
+    )
+
+    assert main(["status", str(run_dir)]) == 0
+    out = capsys.readouterr().out
+    # The safe answer is to say running rather than guess wrongly.
+    assert "supervisor: running" in out
+
+    assert main(["status", str(run_dir), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["supervisor_running"] is True
+    # An unknown holder has no path to name.
+    assert payload["repo_lock_run"] is None
+
+
+def test_status_reports_a_dead_pid_as_not_running(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A lock whose pid is dead must report not running and repo_lock_run null."""
+    if shutil.which("git") is None:
+        pytest.skip("git not on PATH")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init")
+    other_run = tmp_path / "other-run"
+    other_run.mkdir()
+    run_dir = _make_run(tmp_path, repo)
+    # A lock with a dead pid; it counts as no live lock.
+    (repo / ".git" / "nightshift-supervise.lock").write_text(
+        json.dumps({"pid": _dead_pid(), "run": str(other_run)}), encoding="utf-8"
+    )
+
+    assert main(["status", str(run_dir)]) == 0
+    out = capsys.readouterr().out
+    # Exact line: a dead pid must not produce a locked-by-another-run line.
+    lines = out.splitlines()
+    assert "supervisor: not running" in lines
+
+    assert main(["status", str(run_dir), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["supervisor_running"] is False
+    assert payload["repo_lock_run"] is None
 
 
 def test_version_flag_prints_version_and_exits_zero(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as excinfo:
         main(["--version"])
     assert excinfo.value.code == 0
-    assert "nightshift 0.31.6" in capsys.readouterr().out
+    assert "nightshift 0.31.7" in capsys.readouterr().out
 
 
 def test_gate_start_and_wait_via_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

@@ -234,6 +234,32 @@ def supervisor_lock_held(
     return alive(pid)
 
 
+def supervisor_lock_holder_run(
+    repo: Path,
+    *,
+    alive: Callable[[int], bool] = _pid_alive,
+    git_dir: Callable[[Path], Path | None] = git.git_dir,
+) -> str | None:
+    """Return the run path of a live lock holder in repo's git dir, or None when there is no live lock.
+
+    Same rules as supervisor_lock_held: a missing, unreadable or dead-pid lock counts as not held.
+    A live lock without a "run" key (written by an older nightshift) returns the empty string so
+    callers can tell it apart from a holder that named its run; supervise writes the resolved path.
+    """
+    path = _lock_path(repo, git_dir)
+    if path is None or not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        pid = int(data["pid"])
+        run = str(data.get("run", ""))
+    except (OSError, TypeError, ValueError, KeyError):
+        return None
+    if not alive(pid):
+        return None
+    return run
+
+
 def read_supervisor_events(run_dir: Path) -> list[dict[str, str]]:
     """Return every supervisor event from .gate/supervise.jsonl as {t, msg}, skipping bad lines."""
     path = run_dir / ".gate" / "supervise.jsonl"

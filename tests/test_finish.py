@@ -11,7 +11,7 @@ import pytest
 
 from nightshift.config import RunConfig
 from nightshift.finish import run_finish
-from nightshift.supervise import _LOCK_NAME, supervisor_lock_held
+from nightshift.supervise import _LOCK_NAME, supervisor_lock_held, supervisor_lock_holder_run
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git not on PATH")
 
@@ -69,6 +69,33 @@ def test_supervisor_lock_held_false_for_an_unreadable_lock(tmp_path: Path) -> No
 
 def test_supervisor_lock_held_false_without_a_git_dir(tmp_path: Path) -> None:
     assert supervisor_lock_held(tmp_path) is False
+
+
+def _write_lock(repo: Path, payload: dict[str, object]) -> None:
+    (repo / _LOCK_NAME).write_text(json.dumps(payload), encoding="utf-8")
+
+
+def test_supervisor_lock_holder_run_returns_the_run_key_for_a_live_pid(tmp_path: Path) -> None:
+    """A live lock with a run key returns that run path, not a bool."""
+    _write_lock(tmp_path, {"pid": os.getpid(), "run": "/runs/mine"})
+    assert supervisor_lock_holder_run(tmp_path, git_dir=lambda repo: tmp_path) == "/runs/mine"
+
+
+def test_supervisor_lock_holder_run_returns_empty_string_for_an_old_lock(tmp_path: Path) -> None:
+    """An old lock with no run key returns "" so callers can say running rather than guess wrongly."""
+    _write_lock(tmp_path, {"pid": os.getpid()})
+    assert supervisor_lock_holder_run(tmp_path, git_dir=lambda repo: tmp_path) == ""
+
+
+def test_supervisor_lock_holder_run_returns_none_for_a_dead_pid(tmp_path: Path) -> None:
+    """A dead pid means no live holder; return None."""
+    _write_lock(tmp_path, {"pid": _dead_pid(), "run": "/runs/gone"})
+    assert supervisor_lock_holder_run(tmp_path, git_dir=lambda repo: tmp_path) is None
+
+
+def test_supervisor_lock_holder_run_returns_none_without_a_git_dir(tmp_path: Path) -> None:
+    """No .git means no lock to read; return None."""
+    assert supervisor_lock_holder_run(tmp_path) is None
 
 
 def test_finish_drops_the_file_and_commits(
