@@ -276,7 +276,8 @@ def test_doctor_stop_session_warns_when_nothing_matches(tmp_path: Path, capsys: 
         "ok: repo",
         "ok: test command",
         "ok: agent status",
-        "warn stop: session_pattern matches nothing in the status output",
+        "note stop: session_pattern matches nothing in the status output yet; that is normal before this run's "
+        "first session (the newest session is another repo's); run doctor again after the first launch to check it",
         "ok: timing",
     ]
 
