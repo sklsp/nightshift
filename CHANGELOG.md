@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## [0.31.6] - 2026-12-10
+
+- doctor: when agent.stop uses {session} and session_pattern matches nothing, doctor notes that this is normal before the run's first session instead of warning; a note only, the exit code stays the same
+
 ## [0.31.5] - 2026-12-10
 
 - doctor: warns when check.test passes -q and the repo's pytest addopts (pyproject.toml, pytest.ini, tox.ini or setup.cfg) also adds -q; pytest -qq hides the summary line the gate reads. A warning only, the exit code stays the same

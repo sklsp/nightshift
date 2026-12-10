@@ -12,6 +12,7 @@ import pytest
 
 import nightshift.cli as cli_module
 from nightshift.cli import main
+from nightshift.config import load_config
 
 
 def _make_run(tmp_path: Path, repo: Path, test: list[str] | None = None) -> Path:
@@ -183,7 +184,7 @@ def test_version_flag_prints_version_and_exits_zero(capsys: pytest.CaptureFixtur
     with pytest.raises(SystemExit) as excinfo:
         main(["--version"])
     assert excinfo.value.code == 0
-    assert "nightshift 0.31.5" in capsys.readouterr().out
+    assert "nightshift 0.31.6" in capsys.readouterr().out
 
 
 def test_gate_start_and_wait_via_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -650,7 +651,9 @@ def _make_doctor_run(tmp_path: Path, repo: Path, branch: str | None) -> Path:
     toml = f'[run]\nname = "st"\nrepo = "{repo.as_posix()}"\nprefix = "N"\n'
     if branch is not None:
         toml += f'branch = "{branch}"\n'
-    toml += f"[check]\ntest = [{sys.executable!r}]\n"
+    # json.dumps, not repr: a Python repr is single-quoted, and TOML single-quoted
+    # strings are literal, so backslashes in Windows paths would survive unescaped.
+    toml += f"[check]\ntest = {json.dumps([sys.executable])}\n"
     (run_dir / "run.toml").write_text(toml, encoding="utf-8")
     (run_dir / "items.md").write_text("# Items\n\n## first item\nDo the thing and tick it.\n", encoding="utf-8")
     return run_dir
@@ -693,6 +696,17 @@ def test_doctor_skips_branch_check_when_unset(tmp_path: Path, capsys: pytest.Cap
     out = capsys.readouterr().out
     assert "ok: branch" not in out
     assert "problem: branch" not in out
+
+
+def test_make_doctor_run_writes_the_test_command_toml_safe(tmp_path: Path) -> None:
+    """The written run.toml loads back to exactly sys.executable, on Windows too."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    run_dir = _make_doctor_run(tmp_path, repo, branch=None)
+
+    config = load_config(run_dir)
+    assert config.test[0] == sys.executable
 
 
 def test_queue_runs_every_run_when_all_pass(
