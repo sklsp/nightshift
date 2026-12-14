@@ -238,7 +238,7 @@ docs/LESSONS.md collects the rules learned from real overnight runs. Read it bef
 
 ## How this was built
 
-nightshift was built the way it runs. A local model (Qwen 3.8 27B in LM Studio, driven through the Cline CLI) wrote
+nightshift was built the same way it runs. A local model (Qwen 3.8 27B in LM Studio, driven through the Cline CLI) wrote
 most of the code, item by item, in unattended runs; Claude (Anthropic) wrote the specs, reviewed every commit,
 fixed what the review found and decided what came next; I set the direction and own the design. The history shows
 it: each run's commits are numbered by item (`J1:`, `K2:` and so on), and the review fixes follow as separate
