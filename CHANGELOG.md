@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## [0.31.11] - 2026-12-16
+
+- supervise: tests for the supervisor lock, no behaviour change: an unreadable lock is replaced with a log line, a lock held by a live supervisor makes a second one refuse and stays untouched, a dead holder's lock is replaced, a failed lock write removes its temp file and raises, _lock_holder_pid reads a plain pid or gives None, alive() on POSIX maps os.kill's errors
+- supervise: tests for atomic writes and git failures, no behaviour change: _atomic_write removes its temp file and re-raises when the rename raises OSError while the target keeps its old content; mark_item_blocked returns False and leaves the progress file untouched when the write fails (a normal call returns True and marks only that item); uncommitted_paths gives [] when run_git raises OSError
+
 ## [0.31.10] - 2026-12-16
 
 - cli error paths: tests for a broken run dir and missing git, no behaviour change: every command on a run.toml that is not valid TOML exits 1 with exactly one "error:" line and no traceback; build, commits, review and report refuse an items.md without any item the same way; report --out to a path whose parent folder does not exist ends in "error: could not write"; init refuses an existing run.toml or items.md (leaving it untouched) and a target that is a file
