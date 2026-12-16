@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 import nightshift.git as git_module
-from nightshift.git import commit_log, content_changed, current_branch, fingerprint, git_dir, run_git
+from nightshift.git import commit_log, content_changed, current_branch, fingerprint, git_dir, run_git, untracked
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git not on PATH")
 
@@ -62,6 +62,21 @@ def test_fingerprint_changes_after_edit_and_commit(tmp_path: Path, git_template:
     new_head = _git(repo, "rev-parse", "HEAD")
     after_commit = fingerprint(repo)
     assert after_commit == f"{new_head}\n"
+
+
+def test_untracked_lists_only_the_untracked_file(tmp_path: Path, git_template: Path) -> None:
+    repo = _make_repo(tmp_path, git_template)
+    (repo / ".gitignore").write_text("ignored.txt\n", encoding="utf-8")
+    _git(repo, "add", ".gitignore")
+    _git(repo, "commit", "-q", "-m", "root: ignore the ignored file")
+    (repo / "untracked.txt").write_text("new\n", encoding="utf-8")
+    assert untracked(repo) == {"untracked.txt"}
+
+
+@pytest.mark.parametrize("fail_mode", ["oserror", "code128"])
+def test_untracked_is_none_when_run_git_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_mode: str) -> None:
+    _fail_run_git(monkeypatch, fail_mode)
+    assert untracked(tmp_path) is None
 
 
 def _repo_with_lf_file(tmp_path: Path, template: Path) -> Path:
