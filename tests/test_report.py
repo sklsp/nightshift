@@ -589,3 +589,99 @@ def test_report_review_section_says_no_warnings_when_clean(
         "\n## Review\n- no warnings\n"
     )
 
+
+def test_report_ignores_similar_subjects_that_are_not_item_commits(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo, run_dir = _run_dir(
+        tmp_path,
+        "# Items for the rep run\n\n## first item\nDo it.\n\n## second item\nDo that too.\n",
+        "- [x] T1. first item\n- [ ] T2. second item\n",
+    )
+    # only the middle commit is an item commit; "Q1x: ..." and "notes" look close but are not
+    # this run's "<prefix><n>: " form, so neither fills nor disturbs an item slot
+    _dated_commit(repo, "root.txt", "root\n", "2026-11-15T22:00:00", "Q1x: wrong prefix run")
+    _dated_commit(repo, "one.txt", "one\n", "2026-11-15T23:00:00", "T1: first item")
+    _dated_commit(repo, "two.txt", "two\n", "2026-11-15T23:38:00", "notes")
+
+    code = main(["report", str(run_dir)])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out == (
+        "# rep: 1/2 items\n"
+        f"- T1 first item: {_short_hash(repo, 'HEAD~1')}\n"
+        "- T2 second item: not committed\n"
+        "\n## Review\n- no warnings\n"
+    )
+
+
+def test_report_does_not_list_a_recorded_item_commit_again_as_extra(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo, run_dir = _run_dir(
+        tmp_path,
+        "# Items for the rep run\n\n## first item\nDo it.\n",
+        "- [x] T1. first item\n",
+    )
+    _dated_commit(repo, "root.txt", "root\n", "2026-11-15T22:00:00", "root: initial import")
+    # the same T1 commit appears in the git range and is also recorded by the supervisor event;
+    # the overlay must drop the range copy so the item shows up once, not as an extra commit too
+    _dated_commit(repo, "one.txt", "one\n", "2026-11-15T23:00:00", "T1: first item")
+    one_hash = _short_hash(repo, "HEAD")
+    _write_supervise_log(
+        run_dir, [_event("2026-11-15T23:00:05", f"item T1 committed {one_hash} at {_unix_time(repo, 'HEAD')}")]
+    )
+
+    # recorded_commits must drop the range copy of a recorded item number so it is never listed twice
+    from nightshift.commits import run_commits
+    from nightshift.config import load_config
+    from nightshift.report import recorded_commits
+
+    config = load_config(run_dir)
+    kept = [commit for commit in recorded_commits(run_dir, "T", run_commits(config)) if commit[2].startswith("T1:")]
+    assert len(kept) == 1
+    assert kept[0] == (one_hash, _unix_time(repo, "HEAD"), "T1:")
+
+    code = main(["report", str(run_dir)])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out == (
+        "# rep: 1/1 items\n"
+        f"- T1 first item: {one_hash}\n"
+        "\n## Review\n- no warnings\n"
+    )
+
+
+def test_report_survives_item_warnings_raising_commit_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nightshift import report as report_module
+
+    repo, run_dir = _run_dir(
+        tmp_path,
+        "# Items for the rep run\n\n## first item\nDo it.\n",
+        "- [x] T1. first item\n",
+    )
+    _dated_commit(repo, "root.txt", "root\n", "2026-11-15T22:00:00", "root: initial import")
+    _dated_commit(repo, "one.txt", "one\n", "2026-11-15T23:00:00", "T1: first item")
+
+    from nightshift.commits import CommitError
+
+    def _boom(config: object, commit_hash: str) -> list[str]:
+        raise CommitError("git is gone")
+
+    monkeypatch.setattr(report_module, "item_warnings", _boom)
+
+    code = main(["report", str(run_dir)])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    # the failing item adds no warning and the report still renders in full
+    assert out == (
+        "# rep: 1/1 items\n"
+        f"- T1 first item: {_short_hash(repo, 'HEAD')}\n"
+        "\n## Review\n- no warnings\n"
+    )
+

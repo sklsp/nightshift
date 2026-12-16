@@ -347,3 +347,43 @@ def test_stop_without_placeholder_runs_unchanged(tmp_path: Path, monkeypatch: py
 
     # No {session} in the command: it runs as before and no extra status check happens.
     assert calls == [["fake-stop", "--now"]]
+
+
+def test_last_launch_output_line_reads_after_the_last_header(tmp_path: Path) -> None:
+    run_dir = tmp_path / "run"
+    log = run_dir / ".gate" / "launch.log"
+    log.parent.mkdir(parents=True)
+    # An older entry's body must not leak into the newest one: only lines after the LAST "# " header count,
+    # ANSI escapes are removed and a blank final line is skipped.
+    log.write_text(
+        "# 2026-12-16T10:00:00\nold entry output\n# 2026-12-16T11:00:00\n\x1b[31mred text\x1b[0m\n   \n",
+        encoding="utf-8",
+    )
+
+    assert last_launch_output_line(run_dir) == "red text"
+
+
+def test_last_launch_output_line_headers_and_blank_lines_only_is_none(tmp_path: Path) -> None:
+    run_dir = tmp_path / "run"
+    log = run_dir / ".gate" / "launch.log"
+    log.parent.mkdir(parents=True)
+    # Two entries that each printed nothing but a header and blank lines: there is no output line at all.
+    log.write_text("# 2026-12-16T10:00:00\n\n# 2026-12-16T11:00:00\n   \n", encoding="utf-8")
+
+    assert last_launch_output_line(run_dir) is None
+
+
+def test_stop_with_empty_config_runs_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(list(command))
+        return subprocess.CompletedProcess(args=command, returncode=0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    config = _config(tmp_path, status=["fake-status"])  # stop stays empty
+
+    stop(config)
+
+    # A run without agent.stop must not spawn any process at all.
+    assert calls == []

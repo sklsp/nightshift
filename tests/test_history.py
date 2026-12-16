@@ -112,3 +112,60 @@ def test_history_notes_missing_dirs_and_skips_them_in_the_total(
         f"{missing}: missing\n"
         "1 runs, 1/1 items, -, 0 sessions, 0 warnings\n"
     )
+
+
+def test_history_reports_broken_run_toml_and_counts_only_good_runs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    good_repo, good_dir = _run_dir(
+        tmp_path,
+        "good",
+        "# Items for the good run\n\n## first item\nDo it.\n",
+        "- [x] T1. first item\n- [ ] T2. second item\n",
+    )
+    _dated_commit(good_repo, "root.txt", "root\n", "2026-11-15T22:00:00", "root: initial import")
+    _dated_commit(good_repo, "one.txt", "one\n", "2026-11-15T23:00:00", "T1: first item")
+
+    _broken_repo, broken_dir = _run_dir(
+        tmp_path,
+        "broken",
+        "# Items for the broken run\n\n## first item\nDo it.\n",
+        "- [x] T1. first item\n",
+    )
+    # a run.toml that is not valid TOML makes load_config raise ConfigError
+    (broken_dir / "run.toml").write_text("[run\nname = broken\n", encoding="utf-8")
+
+    code = main(["history", str(good_dir), str(broken_dir)])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    lines = out.splitlines()
+    assert lines[0] == "good  1/2 items  -  0 session(s)  0 warning(s)"
+    assert lines[1].startswith(f"{broken_dir}: ")
+    assert "invalid TOML in run.toml" in lines[1]
+    # the total line counts only the good run: its 1 done of 2 items, not the broken one's
+    assert lines[-1] == "1 runs, 1/2 items, -, 0 sessions, 0 warnings"
+
+
+def test_history_reports_missing_run_toml_and_skips_it_in_the_total(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    good_repo, good_dir = _run_dir(
+        tmp_path,
+        "solo",
+        "# Items for the solo run\n\n## first item\nDo it.\n",
+        "- [x] T1. first item\n",
+    )
+    _dated_commit(good_repo, "root.txt", "root\n", "2026-11-15T22:00:00", "root: initial import")
+
+    empty_dir = tmp_path / "empty-run"
+    empty_dir.mkdir()  # no run.toml at all
+
+    code = main(["history", str(empty_dir), str(good_dir)])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    lines = out.splitlines()
+    assert lines[0] == f"{empty_dir}: missing run.toml in {empty_dir}"
+    assert lines[1] == "solo  1/1 items  -  0 session(s)  0 warning(s)"
+    assert lines[-1] == "1 runs, 1/1 items, -, 0 sessions, 0 warnings"
