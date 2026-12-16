@@ -4,7 +4,7 @@
 
 ## [0.31.9] - 2026-12-16
 
-- finish: refuses with a clear message when one of its git calls fails: "git status failed: <stderr>", "git rm failed: ..." or "git commit failed: ...", each returning 1 and leaving the progress file in place; tests fail exactly one call so each step is proven on its own, and the git helpers gain OSError / exit-128 failure tests
+- finish and git helpers: tests for git failures, no behaviour change: finish returns 1 with "git status failed: <stderr>", "git rm failed: ..." or "git commit failed: ..." and keeps the progress file (each test fails exactly one git call); on OSError or exit 128 current_branch gives "", git_dir and fingerprint give None, commit_log gives [] and content_changed returns every path given (the safe side)
 
 ## [0.31.8] - 2026-12-16
 
