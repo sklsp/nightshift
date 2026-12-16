@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## [0.31.8] - 2026-12-16
+
+- gate: tests for the gate states, no behaviour change: none, running, stale (aged log, no done), a log without a pytest summary line and an empty done file in state and last_gate_line; wait prints GATE STALE without sleeping and RUNNING with the last percent and the next poll number; _mode for a missing, empty, file and start mode file
+- gate: tests for the detached wrapper, no behaviour change: _run and _main are covered in-process (the exit code reaches done, a command that cannot start gives 127 with its name on stderr, --cwd reaches the child) and _detach_kwargs covers both platforms
+
 ## [0.31.7] - 2026-12-10
 
 - status: says running only for the run that holds the repo lock; a live lock from another run prints "supervisor: not running (the repo is locked by another run: <its path>)", an old lock without a run key still counts as running, and --json adds repo_lock_run with the holder's path or null
