@@ -664,6 +664,32 @@ def _print_supervisor_events(run_dir: Path) -> None:
         print(f"  {time_part} {event['msg']}")
 
 
+_UNTRACKED_PREFIX = "left untracked: "
+
+
+def _last_untracked_note(run_dir: Path) -> tuple[str, list[str]] | None:
+    """Return (the logged line, its paths) for the newest note of the last run, or None.
+
+    Every supervise run ends with a "supervisor stops:" line, so events after the previous-to-last
+    such line belong to the last run; only those may carry a note worth showing again, an older
+    run's note must not resurface. The logged message looks like "left untracked: a.txt, b.txt
+    (and 2 more)": the "(and N more)" tail is stripped and the paths split back out for --json,
+    while the text output shows the line as it was logged.
+    """
+    events = read_supervisor_events(run_dir)
+    stops = [i for i, event in enumerate(events) if event["msg"].startswith("supervisor stops:")]
+    start = stops[-2] + 1 if len(stops) >= 2 else 0
+    note: str | None = None
+    for event in events[start:]:
+        if event["msg"].startswith(_UNTRACKED_PREFIX):
+            note = event["msg"]
+    if note is None:
+        return None
+    rest = re.sub(r" \(and \d+ more\)$", "", note[len(_UNTRACKED_PREFIX):])
+    paths = [path for path in rest.split(", ") if path]
+    return note, paths
+
+
 def _supervisor_state(config: RunConfig, run_dir: Path) -> tuple[bool, str | None]:
     """Return (running, holder_path) for one lock read; the status text and JSON both use it.
 
@@ -732,6 +758,9 @@ def _status(run_dir: Path, as_json: bool = False) -> int:
 
     print(last_gate_line(run_dir))
     print(_status_supervisor_line(config, run_dir))
+    note = _last_untracked_note(run_dir)
+    if note is not None:
+        print(note[0])
     _print_commits(config.repo)
     _print_supervisor_events(run_dir)
     return 0
@@ -767,6 +796,7 @@ def _status_payload(run_dir: Path, config: RunConfig, progress: Progress, progre
     seconds = current_item_seconds(run_dir, config, progress)
     events = read_supervisor_events(run_dir)
     _running, _holder = _supervisor_state(config, run_dir)
+    untracked_note = _last_untracked_note(run_dir)
     return {
         "name": config.name,
         "total": progress.total,
@@ -779,6 +809,8 @@ def _status_payload(run_dir: Path, config: RunConfig, progress: Progress, progre
         "gate": state(run_dir),
         "commits": _commit_dicts(config.repo) or [],
         "events": events[-5:],
+        # paths of the last run's "left untracked:" note; empty when it logged none
+        "left_untracked": [] if untracked_note is None else untracked_note[1],
         # true only for this run's own live lock and for an old lock that names no run (the safe
         # answer); repo_lock_run is the holder's path when a live supervisor holds the lock, null
         # with no live lock or an unknown-run lock; updated is the last event's time, null when

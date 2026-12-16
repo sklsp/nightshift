@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## [0.32.0] - 2026-12-16
+
+- supervise and status: git.untracked lists the ?? paths of porcelain status (None when git cannot answer) and a supervisor run logs one "left untracked: <paths>" line right before its final stop line for files that appeared while it worked; status shows that note in text and as left_untracked with --json
+
 ## [0.31.12] - 2026-12-16
 
 - history, report and review: tests for the remaining skip paths, no behaviour change: a run dir with a broken run.toml gets its own error row and is left out of the total; subjects without a valid item marker are not item commits; a recorded item commit is not listed again as extra; a CommitError from the warning check is skipped; review's tip is the run branch when it exists and HEAD otherwise; a failing git show counts as no change

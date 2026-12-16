@@ -123,6 +123,7 @@ def test_status_json_with_progress(tmp_path: Path, capsys: pytest.CaptureFixture
         "gate",
         "commits",
         "events",
+        "left_untracked",
         "supervisor_running",
         "repo_lock_run",
         "updated",
@@ -163,6 +164,7 @@ def test_status_json_fresh_run(tmp_path: Path, capsys: pytest.CaptureFixture[str
         "gate",
         "commits",
         "events",
+        "left_untracked",
         "supervisor_running",
         "repo_lock_run",
         "updated",
@@ -320,7 +322,7 @@ def test_version_flag_prints_version_and_exits_zero(capsys: pytest.CaptureFixtur
     with pytest.raises(SystemExit) as excinfo:
         main(["--version"])
     assert excinfo.value.code == 0
-    assert "nightshift 0.31.12" in capsys.readouterr().out
+    assert "nightshift 0.32.0" in capsys.readouterr().out
 
 
 def test_gate_start_and_wait_via_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -757,6 +759,109 @@ def test_status_without_events_prints_nothing_extra(tmp_path: Path, capsys: pyte
     assert main(["status", str(run_dir), "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["events"] == []
+
+
+def _event_lines(msgs: list[str]) -> list[str]:
+    """Supervisor event lines with one fixed timestamp, for note-parsing tests."""
+    return [json.dumps({"t": "2026-11-15T23:10:00", "msg": msg}) for msg in msgs]
+
+
+def test_status_text_shows_the_left_untracked_note_of_the_last_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_dir = _make_run(tmp_path, repo)
+    _write_events(
+        run_dir,
+        _event_lines(
+            [
+                "launched the agent (exit 0)",
+                "left untracked: scratch_out.txt",
+                "supervisor stops: all items done",
+            ]
+        ),
+    )
+
+    assert main(["status", str(run_dir)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "left untracked: scratch_out.txt" in lines
+
+
+def test_status_json_lists_the_left_untracked_paths(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_dir = _make_run(tmp_path, repo)
+    _write_events(
+        run_dir,
+        _event_lines(["left untracked: scratch_out.txt", "supervisor stops: all items done"]),
+    )
+
+    assert main(["status", str(run_dir), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["left_untracked"] == ["scratch_out.txt"]
+
+
+def test_status_shows_no_note_when_the_last_run_logged_none(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_dir = _make_run(tmp_path, repo)
+    _write_events(run_dir, _event_lines(["launched the agent (exit 0)", "supervisor stops: all items done"]))
+
+    assert main(["status", str(run_dir)]) == 0
+    out = capsys.readouterr().out
+    assert "left untracked" not in out
+
+    assert main(["status", str(run_dir), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["left_untracked"] == []
+
+
+def test_status_ignores_the_note_of_an_earlier_run(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_dir = _make_run(tmp_path, repo)
+    # the note belongs to a run that ended before the last one; it must not resurface
+    _write_events(
+        run_dir,
+        _event_lines(
+            [
+                "left untracked: old_scratch.txt",
+                "supervisor stops: all items done",
+                "supervisor stops: crashed: boom",
+            ]
+        ),
+    )
+
+    assert main(["status", str(run_dir)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    # the audit trail still lists every event; only the dedicated note line must be absent here
+    assert "left untracked: old_scratch.txt" not in lines
+
+    assert main(["status", str(run_dir), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["left_untracked"] == []
+
+
+def test_status_json_drops_the_more_tail_and_keeps_five_paths(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_dir = _make_run(tmp_path, repo)
+    note_msg = "left untracked: a.txt, b.txt, c.txt (and 2 more)"
+    _write_events(run_dir, _event_lines([note_msg, "supervisor stops: agent stuck"]))
+
+    assert main(["status", str(run_dir)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    # the text output shows the line exactly as it was logged, tail included
+    assert note_msg in lines
+
+    assert main(["status", str(run_dir), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["left_untracked"] == ["a.txt", "b.txt", "c.txt"]
 
 
 def test_status_skips_bad_supervisor_event_lines(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
