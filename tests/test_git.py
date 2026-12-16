@@ -70,6 +70,8 @@ def test_untracked_lists_only_the_untracked_file(tmp_path: Path, git_template: P
     _git(repo, "add", ".gitignore")
     _git(repo, "commit", "-q", "-m", "root: ignore the ignored file")
     (repo / "untracked.txt").write_text("new\n", encoding="utf-8")
+    (repo / "ignored.txt").write_text("ignored\n", encoding="utf-8")  # left out by git itself
+    (repo / ".gitignore").write_text("ignored.txt\n# changed\n", encoding="utf-8")  # a modified tracked file
     assert untracked(repo) == {"untracked.txt"}
 
 
