@@ -1,0 +1,2 @@
+- [x] F1. the git helpers take the safe side (476 passed in 59.91s)
+- [ ] F2. F2 finish refuses when git fails

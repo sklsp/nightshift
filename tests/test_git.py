@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+import nightshift.git as git_module
 from nightshift.git import commit_log, content_changed, current_branch, fingerprint, git_dir, run_git
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git not on PATH")
@@ -160,3 +161,119 @@ def test_review_counts_tests_in_a_file_with_bytes_the_locale_cannot_decode(
         "  files: 1 (+8 -0)  tests/test_utf8.py\n"
         "  tests: 0 -> 2\n"
     )
+
+
+def _fail_run_git(
+    monkeypatch: pytest.MonkeyPatch, fail_mode: str, *, fail_on_call: int | None = None
+) -> list[list[str]]:
+    """Replace git_module.run_git with a fake that fails; return the call log it fills.
+
+    fail_mode is "oserror" (the call raises OSError, e.g. no git on PATH) or "code128"
+    (git itself answers with exit code 128). When fail_on_call is given, only the n-th
+    call fails and the others return a clean success with empty output.
+    """
+    calls: list[list[str]] = []
+
+    def fake(
+        repo: Path, *args: str, timeout: float = git_module.GIT_TIMEOUT_SECONDS
+    ) -> subprocess.CompletedProcess[str]:
+        del timeout  # accepted for signature compatibility, unused by the fakes
+        calls.append(list(args))
+        call_number = len(calls)
+        fails = fail_on_call is None or fail_on_call == call_number
+        if fails:
+            if fail_mode == "oserror":
+                raise OSError("git not found")
+            return subprocess.CompletedProcess(["git", *args], 128, "", "fatal: simulated git failure")
+        return subprocess.CompletedProcess(["git", *args], 0, "", "")
+
+    monkeypatch.setattr(git_module, "run_git", fake)
+    return calls
+
+
+@pytest.mark.parametrize("fail_mode", ["oserror", "code128"])
+def test_current_branch_is_empty_when_run_git_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_mode: str
+) -> None:
+    _fail_run_git(monkeypatch, fail_mode)
+    assert current_branch(tmp_path) == ""
+
+
+@pytest.mark.parametrize("fail_mode", ["oserror", "code128"])
+def test_git_dir_is_none_when_run_git_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_mode: str) -> None:
+    _fail_run_git(monkeypatch, fail_mode)
+    assert git_dir(tmp_path) is None
+
+
+def test_git_dir_joins_a_relative_answer_with_the_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake(
+        repo: Path, *args: str, timeout: float = git_module.GIT_TIMEOUT_SECONDS
+    ) -> subprocess.CompletedProcess[str]:
+        del args, timeout
+        return subprocess.CompletedProcess(["git"], 0, ".git\n", "")
+
+    monkeypatch.setattr(git_module, "run_git", fake)
+    assert git_dir(tmp_path / "repo") == tmp_path / "repo" / ".git"
+
+
+def test_git_dir_keeps_an_absolute_answer_as_is(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    absolute = str(tmp_path / "elsewhere" / ".git")
+
+    def fake(
+        repo: Path, *args: str, timeout: float = git_module.GIT_TIMEOUT_SECONDS
+    ) -> subprocess.CompletedProcess[str]:
+        del args, timeout
+        return subprocess.CompletedProcess(["git"], 0, f"{absolute}\n", "")
+
+    monkeypatch.setattr(git_module, "run_git", fake)
+    assert git_dir(tmp_path / "repo") == tmp_path / "elsewhere" / ".git"
+
+
+@pytest.mark.parametrize("fail_mode", ["oserror", "code128"])
+def test_fingerprint_is_none_when_the_head_call_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_mode: str
+) -> None:
+    _fail_run_git(monkeypatch, fail_mode, fail_on_call=1)
+    assert fingerprint(tmp_path) is None
+
+
+@pytest.mark.parametrize("fail_mode", ["oserror", "code128"])
+def test_fingerprint_is_none_when_the_status_call_alone_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_mode: str
+) -> None:
+    _fail_run_git(monkeypatch, fail_mode, fail_on_call=2)
+    assert fingerprint(tmp_path) is None
+
+
+@pytest.mark.parametrize("fail_mode", ["oserror", "code128"])
+def test_content_changed_returns_every_path_in_order_when_status_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_mode: str
+) -> None:
+    _fail_run_git(monkeypatch, fail_mode, fail_on_call=1)
+    assert content_changed(tmp_path, ["z.txt", "a.txt"]) == ["z.txt", "a.txt"]
+
+
+@pytest.mark.parametrize("fail_mode", ["oserror", "code128"])
+def test_content_changed_returns_every_path_in_order_when_diff_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_mode: str
+) -> None:
+    _fail_run_git(monkeypatch, fail_mode, fail_on_call=2)
+    assert content_changed(tmp_path, ["z.txt", "a.txt"]) == ["z.txt", "a.txt"]
+
+
+@pytest.mark.parametrize("fail_mode", ["oserror", "code128"])
+def test_content_changed_of_an_empty_list_never_calls_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_mode: str
+) -> None:
+    calls = _fail_run_git(monkeypatch, fail_mode)
+    assert content_changed(tmp_path, []) == []
+    assert calls == []
+
+
+@pytest.mark.parametrize("fail_mode", ["oserror", "code128"])
+def test_commit_log_is_empty_when_run_git_fails_with_and_without_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_mode: str
+) -> None:
+    _fail_run_git(monkeypatch, fail_mode)
+    assert commit_log(tmp_path) == []
+    assert commit_log(tmp_path, base="abc123") == []
