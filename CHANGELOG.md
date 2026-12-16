@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## [0.31.9] - 2026-12-16
+
+- finish and git helpers: tests for git failures, no behaviour change: finish returns 1 with "git status failed: <stderr>", "git rm failed: ..." or "git commit failed: ..." and keeps the progress file (each test fails exactly one git call); on OSError or exit 128 current_branch gives "", git_dir and fingerprint give None, commit_log gives [] and content_changed returns every path given (the safe side)
+
 ## [0.31.8] - 2026-12-16
 
 - gate: tests for the gate states, no behaviour change: none, running, stale (aged log, no done), a log without a pytest summary line and an empty done file in state and last_gate_line; wait prints GATE STALE without sleeping and RUNNING with the last percent and the next poll number; _mode for a missing, empty, file and start mode file
