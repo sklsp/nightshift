@@ -999,9 +999,117 @@ def test_unblock_item_not_blocked(tmp_path: Path, capsys: pytest.CaptureFixture[
     assert "item N3 is not marked BLOCKED" in err
 
 
-def test_unblock_bad_item_argument(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize("item", ["nope", "abc", "S"])
+def test_unblock_bad_item_argument(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], item: str
+) -> None:
     _repo, run_dir = _unblock_run(tmp_path)
 
-    assert main(["unblock", str(run_dir), "nope"]) == 1
+    assert main(["unblock", str(run_dir), item]) == 1
     err = capsys.readouterr().err
-    assert "item must be a number or prefix plus number" in err
+    lines = err.splitlines()
+    assert len(lines) == 1
+    assert "item must be a number" in lines[0]
+
+
+@pytest.mark.parametrize(
+    "command", ["build", "supervise", "report", "commits", "review", "finish", "status", "unblock"]
+)
+def test_broken_run_toml_gives_one_error_line_and_exit_1(
+    command: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A run dir whose run.toml is not valid TOML: every command exits 1 with exactly one stderr line."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    # Not valid TOML: the table header never closes and the value is unquoted.
+    (run_dir / "run.toml").write_text("[run\nname = broken\n", encoding="utf-8")
+
+    argv = [command, str(run_dir)]
+    if command == "unblock":
+        argv.append("N1")
+    assert main(argv) == 1
+    captured = capsys.readouterr()
+    lines = captured.err.splitlines()
+    # Exactly one line, starting with error:, and no traceback anywhere.
+    assert len(lines) == 1
+    assert lines[0].startswith("error:")
+    assert "Traceback" not in captured.err + captured.out
+
+
+@pytest.mark.parametrize("command", ["build", "commits", "review", "report"])
+def test_items_file_without_any_item_gives_one_error_line_and_exit_1(
+    command: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The commands that read items refuse an items.md with no items the same way."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_dir = _make_run(tmp_path, repo)
+    # A valid file with no '## ' headers: parse_items finds nothing to number.
+    (run_dir / "items.md").write_text("# Items\n", encoding="utf-8")
+
+    assert main([command, str(run_dir)]) == 1
+    captured = capsys.readouterr()
+    lines = captured.err.splitlines()
+    assert len(lines) == 1
+    assert lines[0].startswith("error:")
+    assert "Traceback" not in captured.err + captured.out
+
+
+def test_report_out_to_missing_parent_dir_errors(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """report --out to a path whose parent folder does not exist exits 1 with 'error: could not write'."""
+    if shutil.which("git") is None:
+        pytest.skip("git not on PATH")
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "a.txt").write_text("x", encoding="utf-8")
+    _git(repo, "init")
+    _git(repo, "add", ".")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "first commit")
+
+    run_dir = _make_run(tmp_path, repo)
+    (run_dir / "items.md").write_text(
+        "# Items\n\n## first item\nDo the thing and tick it.\n", encoding="utf-8"
+    )
+
+    out_path = tmp_path / "missing-folder" / "report.md"
+    assert main(["report", str(run_dir), "--out", str(out_path)]) == 1
+    captured = capsys.readouterr()
+    lines = captured.err.splitlines()
+    # The report itself built fine; only the write failed, as one error line.
+    assert len(lines) == 1
+    assert lines[0].startswith("error: could not write")
+
+
+@pytest.mark.parametrize("name", ["run.toml", "items.md"])
+def test_init_refuses_existing_file_and_leaves_it_unchanged(
+    name: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """init into a run dir that already has run.toml or items.md exits 1 and never touches the file."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    original = "# keep me exactly as written\n"
+    (run_dir / name).write_text(original, encoding="utf-8")
+
+    assert main(["init", str(run_dir)]) == 1
+    err = capsys.readouterr().err
+    lines = err.splitlines()
+    assert len(lines) == 1
+    assert "already exists" in lines[0]
+    assert (run_dir / name).read_text(encoding="utf-8") == original
+
+
+def test_init_onto_a_path_that_is_a_file_errors(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """init onto a path that is a file exits 1 with 'is not a directory'."""
+    target = tmp_path / "file.txt"
+    target.write_text("x", encoding="utf-8")
+
+    assert main(["init", str(target)]) == 1
+    err = capsys.readouterr().err
+    lines = err.splitlines()
+    assert len(lines) == 1
+    assert "is not a directory" in lines[0]
