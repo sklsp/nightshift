@@ -3,13 +3,14 @@
 import os
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from nightshift.cli import main
 from nightshift.config import RunConfig
-from nightshift.gate import clean, file, parse_summary, start, wait
+from nightshift.gate import _mode, clean, file, last_gate_line, parse_summary, start, state, wait
 
 PASS_CMD = [sys.executable, "-c", "print('3 passed in 0.01s')"]
 FAIL_CMD = [sys.executable, "-c", "print('1 failed, 2 passed in 0.01s'); raise SystemExit(1)"]
@@ -409,3 +410,133 @@ def test_stale_log_makes_wait_report_gate_stale(tmp_path: Path, capsys: pytest.C
     assert wait(config, run_dir, 1) == 1
     out = capsys.readouterr().out
     assert f"GATE STALE: run nightshift gate start {run_dir} again" in out
+
+
+def _fresh_log(run_dir: Path, text: str) -> None:
+    """Create a .gate/log with the given text and no done file: exactly what wait() sees while a run is going."""
+    gate_dir = run_dir / ".gate"
+    gate_dir.mkdir()
+    (gate_dir / "log").write_text(text, encoding="utf-8")
+
+
+def test_state_none_without_log(tmp_path: Path) -> None:
+    run_dir = _run_dir(tmp_path)
+
+    assert state(run_dir) == "none"
+    assert last_gate_line(run_dir) == "last gate: none"
+
+
+def test_state_running_for_fresh_log_without_done(tmp_path: Path) -> None:
+    run_dir = _run_dir(tmp_path)
+    _fresh_log(run_dir, "tick\n")
+
+    assert state(run_dir) == "running"
+    assert last_gate_line(run_dir) == "last gate: running"
+
+
+def test_state_stale_for_aged_log_without_done(tmp_path: Path) -> None:
+    # _stale_log sets the mtime with os.utime to older than the fresh window.
+    run_dir = _run_dir(tmp_path)
+    _stale_log(run_dir)
+
+    assert state(run_dir) == "stale"
+
+
+def test_last_gate_line_without_pytest_summary(tmp_path: Path) -> None:
+    run_dir = _run_dir(tmp_path)
+    gate_dir = run_dir / ".gate"
+    gate_dir.mkdir()
+    (gate_dir / "log").write_text(".....\n", encoding="utf-8")
+    (gate_dir / "done").write_text("0\n", encoding="utf-8")
+
+    assert last_gate_line(run_dir) == "last gate: exit 0 (no pytest summary line)"
+
+
+def test_last_gate_line_empty_done_shows_exit_question(tmp_path: Path) -> None:
+    run_dir = _run_dir(tmp_path)
+    gate_dir = run_dir / ".gate"
+    gate_dir.mkdir()
+    (gate_dir / "log").write_text("3 passed in 1.2s\n", encoding="utf-8")
+    (gate_dir / "done").write_text("", encoding="utf-8")
+
+    assert last_gate_line(run_dir) == "last gate: exit ?: 3 passed in 1.2s"
+
+
+def test_wait_stale_returns_one_without_sleeping(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _config(tmp_path)
+    run_dir = _run_dir(tmp_path)
+    _stale_log(run_dir)
+    slept: list[float] = []
+    # A stale log must be reported right away, not after the wait window.
+    monkeypatch.setattr(time, "sleep", slept.append)
+
+    assert wait(config, run_dir, 1) == 1
+    out = capsys.readouterr().out
+    assert f"GATE STALE: run nightshift gate start {run_dir} again" in out
+    assert slept == []
+
+
+def test_wait_running_prints_last_percent_and_next_number(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    config = replace(_config(tmp_path), wait_seconds=0)
+    run_dir = _run_dir(tmp_path)
+    _fresh_log(run_dir, "tests/test_gate.py .... [ 30%]\ntests/other.py .. [100%]\n")
+
+    assert wait(config, run_dir, 4) == 0
+    out = capsys.readouterr().out
+    assert out == f"RUNNING 100%; next run: nightshift gate wait {run_dir} 5\n"
+
+
+def test_wait_running_without_percent_marker_shows_zero(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    config = replace(_config(tmp_path), wait_seconds=0)
+    run_dir = _run_dir(tmp_path)
+    _fresh_log(run_dir, "tick\n")
+
+    assert wait(config, run_dir, 3) == 0
+    out = capsys.readouterr().out
+    assert out == f"RUNNING 0%; next run: nightshift gate wait {run_dir} 4\n"
+
+
+def test_wait_running_next_number_changes_every_call(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    config = replace(_config(tmp_path), wait_seconds=0)
+    run_dir = _run_dir(tmp_path)
+    _fresh_log(run_dir, "tick\n")
+
+    # Two calls with n=3 and n=4 must print different next commands.
+    assert wait(config, run_dir, 3) == 0
+    first = capsys.readouterr().out
+    assert wait(config, run_dir, 4) == 0
+    second = capsys.readouterr().out
+
+    assert first != second
+
+
+def test_mode_without_file_is_start(tmp_path: Path) -> None:
+    run_dir = _run_dir(tmp_path)
+
+    assert _mode(run_dir) == ("start", None)
+
+
+def test_mode_empty_file_is_start(tmp_path: Path) -> None:
+    run_dir = _run_dir(tmp_path)
+    (run_dir / ".gate").mkdir()
+    (run_dir / ".gate" / "mode").write_text("", encoding="utf-8")
+
+    assert _mode(run_dir) == ("start", None)
+
+
+def test_mode_file_first_line_returns_module(tmp_path: Path) -> None:
+    run_dir = _run_dir(tmp_path)
+    (run_dir / ".gate").mkdir()
+    (run_dir / ".gate" / "mode").write_text("file src/nightshift/gate.py\npytest tests --cov", encoding="utf-8")
+
+    assert _mode(run_dir) == ("file", "src/nightshift/gate.py")
+
+
+def test_mode_start_first_line_is_start(tmp_path: Path) -> None:
+    run_dir = _run_dir(tmp_path)
+    (run_dir / ".gate").mkdir()
+    (run_dir / ".gate" / "mode").write_text("start\npytest -q", encoding="utf-8")
+
+    assert _mode(run_dir) == ("start", None)
