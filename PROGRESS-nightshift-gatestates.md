@@ -1,2 +1,2 @@
 - [x] G1. G1 gate states: stale, running, no summary line (453 passed in 60.01s (0:01:00))
-- [ ] G2. G2 the detached wrapper always writes done
+- [x] G2. G2 the detached wrapper always writes done (458 passed in 58.21s)

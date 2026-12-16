@@ -1,6 +1,7 @@
 """Tests for starting and waiting on the test gate."""
 
 import os
+import subprocess
 import sys
 import time
 from dataclasses import replace
@@ -10,7 +11,7 @@ import pytest
 
 from nightshift.cli import main
 from nightshift.config import RunConfig
-from nightshift.gate import _mode, clean, file, last_gate_line, parse_summary, start, state, wait
+from nightshift.gate import _detach_kwargs, _main, _mode, clean, file, last_gate_line, parse_summary, start, state, wait
 
 PASS_CMD = [sys.executable, "-c", "print('3 passed in 0.01s')"]
 FAIL_CMD = [sys.executable, "-c", "print('1 failed, 2 passed in 0.01s'); raise SystemExit(1)"]
@@ -540,3 +541,57 @@ def test_mode_start_first_line_is_start(tmp_path: Path) -> None:
     (run_dir / ".gate" / "mode").write_text("start\npytest -q", encoding="utf-8")
 
     assert _mode(run_dir) == ("start", None)
+
+
+def test_main_run_returns_child_code_and_writes_done(tmp_path: Path) -> None:
+    log = tmp_path / "log"
+    done = tmp_path / "done"
+    # The "--" separator must be dropped, so the child really runs with -c and exits 3.
+    code = _main(["_run", "--log", str(log), "--done", str(done), "--", sys.executable, "-c", "raise SystemExit(3)"])
+
+    assert code == 3
+    assert done.read_text(encoding="utf-8") == "3"
+
+
+def test_main_run_command_that_cannot_start_writes_127(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    log = tmp_path / "log"
+    done = tmp_path / "done"
+    missing = str(tmp_path / "no-such-command")
+
+    code = _main(["_run", "--log", str(log), "--done", str(done), "--", missing])
+
+    assert code == 127
+    assert done.read_text(encoding="utf-8") == "127"
+    err = capsys.readouterr().err
+    # The name of the command that could not start goes to stderr.
+    assert f"gate could not run {missing}" in err
+
+
+def test_main_run_passes_cwd_to_the_child(tmp_path: Path) -> None:
+    log = tmp_path / "log"
+    done = tmp_path / "done"
+    cwd = tmp_path / "repo"
+    cwd.mkdir()
+    out_file = tmp_path / "where.txt"
+    command = [sys.executable, "-c", f"import os; open({str(out_file)!r}, 'w').write(os.getcwd())"]
+
+    code = _main(["_run", "--log", str(log), "--done", str(done), "--cwd", str(cwd), "--", *command])
+
+    assert code == 0
+    # realpath on both sides: temp dirs can sit behind a symlink on some platforms.
+    assert os.path.realpath(out_file.read_text(encoding="utf-8")) == os.path.realpath(str(cwd))
+
+
+def test_detach_kwargs_on_win32_uses_creationflags(monkeypatch: pytest.MonkeyPatch) -> None:
+    # On Linux CI these Win32 names do not exist in subprocess, so give them their real values.
+    monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    monkeypatch.setattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200, raising=False)
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    assert _detach_kwargs() == {"creationflags": 0x08000000 | 0x00000200}
+
+
+def test_detach_kwargs_elsewhere_uses_new_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    assert _detach_kwargs() == {"start_new_session": True}
