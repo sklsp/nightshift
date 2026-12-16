@@ -12,9 +12,11 @@ from pathlib import Path
 import pytest
 
 import nightshift.agent as agent_module
+import nightshift.git as git_module
 from nightshift.cli import main
 from nightshift.config import DEFAULT_IDLE_IGNORE, RunConfig
 from nightshift.supervise import (
+    _atomic_write,
     _lock_holder_pid,
     _pid_alive,
     _take_lock,
@@ -1996,6 +1998,42 @@ def test_mark_and_unmark_leave_no_temp_file_behind(tmp_path: Path) -> None:
     assert leftovers == []
 
 
+def test_atomic_write_removes_the_tmp_file_when_replace_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When the rename fails the temp file is removed and the OSError propagates; the target keeps its old content."""
+
+    def failing_replace(self: Path, target: Path) -> None:
+        raise OSError("replace failed")
+
+    path = tmp_path / "progress.md"
+    path.write_text("old", encoding="utf-8")
+
+    monkeypatch.setattr(Path, "replace", failing_replace)
+    with pytest.raises(OSError):
+        _atomic_write(path, "new")
+    assert path.read_text(encoding="utf-8") == "old"
+    assert list(tmp_path.glob(f"{path.name}.*.tmp")) == []
+
+
+def test_mark_item_blocked_write_failure_returns_false_and_leaves_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failing write (here the rename raises OSError) gives False and leaves the progress file untouched."""
+
+    def failing_replace(self: Path, target: Path) -> None:
+        raise OSError("replace failed")
+
+    progress_file = tmp_path / "PROGRESS-T.md"
+    progress_file.write_text(_UNTICKED, encoding="utf-8")
+
+    monkeypatch.setattr(Path, "replace", failing_replace)
+    assert mark_item_blocked(progress_file, "T", 1) is False
+    assert progress_file.read_text(encoding="utf-8") == _UNTICKED
+    leftovers = [path for path in tmp_path.iterdir() if path.name != "PROGRESS-T.md"]
+    assert leftovers == []
+
+
 def test_item_limit_missing_progress_file_logs_once_and_blocks_when_it_comes_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2168,6 +2206,22 @@ def test_uncommitted_paths_logs_at_most_three_ignored_names(tmp_path: Path) -> N
     logs: list[str] = []
     assert uncommitted_paths(repo, log=logs.append) == []
     assert logs == ["ignored line-ending-only changes: a.txt; b.txt; c.txt"]
+
+
+def test_uncommitted_paths_returns_empty_when_run_git_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Git that cannot answer (run_git raises OSError) counts as clean: an empty list and nothing logged."""
+
+    def boom(repo: Path, *args: str) -> None:
+        raise OSError("git exploded")
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setattr(git_module, "run_git", boom)
+    logs: list[str] = []
+    assert uncommitted_paths(repo, log=logs.append) == []
+    assert logs == []
 
 
 def test_finished_clean_repo_returns_zero_at_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
