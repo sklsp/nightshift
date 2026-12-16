@@ -15,7 +15,9 @@ import nightshift.agent as agent_module
 from nightshift.cli import main
 from nightshift.config import DEFAULT_IDLE_IGNORE, RunConfig
 from nightshift.supervise import (
+    _lock_holder_pid,
     _pid_alive,
+    _take_lock,
     describe_repo_change,
     filter_idle_fingerprint,
     mark_item_blocked,
@@ -1524,6 +1526,104 @@ def test_stale_lock_is_removed_and_taken_over(tmp_path: Path, monkeypatch: pytes
     assert code == 0
     assert f"removing a stale supervisor lock (pid {dead_pid})" in logs
     assert seen["pid"] == os.getpid()
+
+
+def test_take_lock_replaces_an_unreadable_lock(tmp_path: Path) -> None:
+    """A lock that is not JSON, or JSON without a pid, counts as stale and gets replaced."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    lock_path = tmp_path / "nightshift-supervise.lock"
+
+    for bad in ("not json", '{"run": "/some/run"}'):
+        lock_path.write_text(bad, encoding="utf-8")
+        logs: list[str] = []
+        assert _take_lock(lock_path, run_dir, logs.append, lambda pid: True) is True
+        assert logs == ["removing a stale supervisor lock (unreadable)"]
+        data = json.loads(lock_path.read_text(encoding="utf-8"))
+        assert data["pid"] == os.getpid()
+        assert data["run"] == run_dir.resolve().as_posix()
+
+
+def test_take_lock_refuses_when_the_holder_is_alive(tmp_path: Path) -> None:
+    """A lock whose pid is alive makes _take_lock return False and leaves the file exactly as it was."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    other_run = "/some/other/run"
+    before = json.dumps({"pid": 4242, "run": other_run})
+    lock_path = tmp_path / "nightshift-supervise.lock"
+    lock_path.write_text(before, encoding="utf-8")
+
+    logs: list[str] = []
+    assert _take_lock(lock_path, run_dir, logs.append, lambda pid: True) is False
+    assert logs == [f"another supervisor (pid 4242) is running {other_run}; refusing to start"]
+    assert lock_path.read_text(encoding="utf-8") == before
+
+
+def test_take_lock_replaces_a_dead_pid_lock(tmp_path: Path) -> None:
+    """A lock whose pid is dead gets the '(pid N)' stale log line and the new lock holds us."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    lock_path = tmp_path / "nightshift-supervise.lock"
+    lock_path.write_text(json.dumps({"pid": 4243, "run": str(run_dir)}), encoding="utf-8")
+
+    logs: list[str] = []
+    assert _take_lock(lock_path, run_dir, logs.append, lambda pid: False) is True
+    assert logs == ["removing a stale supervisor lock (pid 4243)"]
+    data = json.loads(lock_path.read_text(encoding="utf-8"))
+    assert data["pid"] == os.getpid()
+    assert data["run"] == run_dir.resolve().as_posix()
+
+
+def test_take_lock_removes_the_tmp_file_when_replace_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When writing the new lock fails, the temp file is gone and the OSError propagates."""
+
+    def failing_replace(self: Path, target: Path) -> None:
+        raise OSError("replace failed")
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    lock_path = tmp_path / "nightshift-supervise.lock"
+
+    monkeypatch.setattr(Path, "replace", failing_replace)
+    with pytest.raises(OSError):
+        _take_lock(lock_path, run_dir, lambda message: None, lambda pid: True)
+    assert list(tmp_path.glob(f"{lock_path.name}.*.tmp")) == []
+
+
+def test_lock_holder_pid_reads_a_plain_pid_file(tmp_path: Path) -> None:
+    """_lock_holder_pid reads a plain pid file; anything unreadable gives None."""
+    lock_path = tmp_path / "nightshift-supervise.lock"
+
+    assert _lock_holder_pid(lock_path) is None  # missing file
+    lock_path.write_text("abc", encoding="utf-8")
+    assert _lock_holder_pid(lock_path) is None
+    lock_path.write_text("123\n", encoding="utf-8")
+    assert _lock_holder_pid(lock_path) == 123
+
+
+def test_pid_alive_on_posix_maps_os_kill_results(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On POSIX, _pid_alive maps the os.kill outcome to True or False without ever killing anyone."""
+
+    def no_such_process(pid: int, signal: int) -> None:
+        raise ProcessLookupError
+
+    def not_permitted(pid: int, signal: int) -> None:
+        raise PermissionError
+
+    def accepted(pid: int, signal: int) -> None:
+        return None
+
+    # The code checks sys.platform == "win32"; forcing another value enters the POSIX branch on any host.
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(os, "kill", no_such_process)
+    assert _pid_alive(4242) is False
+    # A PermissionError means the pid exists but belongs to someone else.
+    monkeypatch.setattr(os, "kill", not_permitted)
+    assert _pid_alive(4243) is True
+    monkeypatch.setattr(os, "kill", accepted)
+    assert _pid_alive(4244) is True
 
 
 def test_refuses_to_start_on_the_wrong_branch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
