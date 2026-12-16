@@ -361,3 +361,18 @@ def test_review_numstat_is_zero_when_git_show_fails(
         "  files: 1 (+0 -0)  src/app.py\n"
         "  tests: 0 -> 0\n"
     )
+
+
+def test_review_tip_is_the_run_branch_when_it_exists(tmp_path: Path) -> None:
+    # the healthy side of the fallback above: a branch that exists is used as the tip, not HEAD
+    from nightshift.config import load_config
+    from nightshift.review import _tip
+
+    repo, run_dir = _run_dir(tmp_path, _ONE_ITEM)
+    _commit(repo, {"src/app.py": "x = 1\n"}, "root: initial import")
+    subprocess.run(["git", "-C", str(repo), "branch", "run-b"], check=True, capture_output=True)
+    (run_dir / "run.toml").write_text(
+        f'[run]\nname = "rev"\nrepo = "{repo.as_posix()}"\nbranch = "run-b"\nprefix = "Q"\n[check]\ntest = []\n',
+        encoding="utf-8",
+    )
+    assert _tip(load_config(run_dir)) == "run-b"
