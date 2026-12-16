@@ -1,2 +1,0 @@
-- [x] C1. C1 a broken run dir gives one error line and exit 1 (497 passed in 62.66s (0:01:02))
-- [x] C2. C2 git missing or failing, said plainly (508 passed in 61.33s (0:01:01))
