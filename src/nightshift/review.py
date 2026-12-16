@@ -48,7 +48,7 @@ def item_warnings(config: RunConfig, commit_hash: str) -> list[str]:
     """Return the plain warning texts of one item commit, in review order; empty when clean."""
     paths = changed_files(config.repo, commit_hash)
     per_file = _test_counts(config.repo, commit_hash, paths)
-    return _warnings_for(config, paths, per_file)
+    return _warnings_for(config, commit_hash, paths, per_file)
 
 
 def _tip(config: RunConfig) -> str:
@@ -74,7 +74,7 @@ def _block(config: RunConfig, item: Item, commit_hash: str) -> list[str]:
     before = sum(count[0] for count in per_file.values())
     after = sum(count[1] for count in per_file.values())
     lines.append(f"  tests: {before} -> {after}")
-    lines.extend(f"  ! {warning}" for warning in _warnings_for(config, paths, per_file))
+    lines.extend(f"  ! {warning}" for warning in _warnings_for(config, commit_hash, paths, per_file))
     return lines
 
 
@@ -144,7 +144,51 @@ def _test_counts(repo: Path, commit_hash: str, paths: list[str]) -> dict[str, tu
     return counts
 
 
-def _warnings_for(config: RunConfig, paths: list[str], per_file: dict[str, tuple[int, int]]) -> list[str]:
+_PY_TEST_NAME = re.compile(r"(?:async )?def\s+(\w+)")
+_JS_TEST_NAME = re.compile("""(?:test|it)(?:\\.only|\\.skip)?\\(\\s*(['"`])(.*?)\\1""")
+
+
+def _test_names(repo: Path, revision: str, path: str) -> set[str]:
+    """Return the test names of one file at one revision; a missing file gives an empty set.
+
+    Python takes the name after 'def ' or 'async def ', up to the '('; javascript and typescript take
+    the first plain string argument (single, double or backtick quotes) and skip lines that have no
+    plain string, so loop generated tests contribute no name.
+    """
+    result = run_git(repo, "show", f"{revision}:{path}")
+    if result.returncode != 0:
+        return set()
+    names: set[str] = set()
+    for line in result.stdout.splitlines():
+        stripped = line.lstrip()
+        if path.endswith(".py"):
+            match = _PY_TEST_NAME.match(stripped) if _is_python_test_line(line) else None
+            if match is not None:
+                names.add(match.group(1))
+        elif _is_js_test_line(line):
+            match = _JS_TEST_NAME.match(stripped)
+            if match is not None:
+                names.add(match.group(2))
+    return names
+
+
+def _removed_warnings(repo: Path, commit_hash: str, path: str) -> list[str]:
+    """Return 'removes test ...' warnings for the test names a file lost between commit~1 and commit.
+
+    A deleted file loses all its names; a renamed test (old name gone, new name added) is reported as
+    removed so the reviewer decides. At most five names get their own line, the rest collapse into one.
+    """
+    gone = sorted(_test_names(repo, f"{commit_hash}~1", path) - _test_names(repo, commit_hash, path))
+    warnings = [f"removes test {name} from {path}" for name in gone[:5]]
+    extra = len(gone) - 5
+    if extra > 0:
+        warnings.append(f"removes {extra} more tests from {path}")
+    return warnings
+
+
+def _warnings_for(
+    config: RunConfig, commit_hash: str, paths: list[str], per_file: dict[str, tuple[int, int]]
+) -> list[str]:
     """Return the plain warning texts of one commit's changed files; empty when clean."""
     warnings: list[str] = []
     warnings.extend(
@@ -153,6 +197,7 @@ def _warnings_for(config: RunConfig, paths: list[str], per_file: dict[str, tuple
     for path, (before, after) in per_file.items():
         if after < before:
             warnings.append(f"fewer tests in {path} ({before} -> {after})")
+        warnings.extend(_removed_warnings(config.repo, commit_hash, path))
     if len(paths) > 15:
         warnings.append(f"more than 15 files ({len(paths)})")
     return warnings
