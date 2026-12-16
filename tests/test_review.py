@@ -292,3 +292,72 @@ def test_review_counts_loop_generated_tests_once(tmp_path: Path, capsys: pytest.
         "  tests: 1 -> 0\n"
         "  ! fewer tests in tests/app.test.mjs (1 -> 0)\n"
     )
+
+
+def test_review_tip_falls_back_to_head_when_config_branch_does_not_exist(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # run.toml names a branch that does not exist in the repo; _tip must fall back to HEAD so the
+    # item commits on the current branch still show up
+    from nightshift.config import load_config
+    from nightshift.review import _tip
+
+    repo, run_dir = _run_dir(tmp_path, _ONE_ITEM)
+    # name a branch that does not exist in the repo; _tip must fall back to HEAD so the item
+    # commits on the current branch still show up
+    (run_dir / "run.toml").write_text(
+        f'[run]\nname = "rev"\nrepo = "{repo.as_posix()}"\nbranch = "ghost-branch"\nprefix = "Q"\n[check]\ntest = []\n',
+        encoding="utf-8",
+    )
+    config = load_config(run_dir)
+
+    assert _tip(config) == "HEAD"
+
+    # and end to end the block still renders from HEAD's history
+    _commit(repo, {"src/app.py": "x = 1\n"}, "root: initial import")
+    _commit(repo, {"src/app.py": "x = 2\n", "tests/test_app.py": "def test_one():\n    pass\n"}, "Q1: first item")
+    commit_hash = _short_hash(repo, "HEAD")
+
+    code = main(["review", str(run_dir)])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out == (
+        f"Q1 first item ({commit_hash})\n"
+        "  files: 2 (+3 -1)  src/app.py, tests/test_app.py\n"
+        "  tests: 0 -> 1\n"
+    )
+
+
+def test_review_numstat_is_zero_when_git_show_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # a git show that fails (returncode 128, like a missing object) must not break the review;
+    # _numstat answers (0, 0) instead of raising or guessing
+    import subprocess
+
+    from nightshift import review as review_module
+
+    repo, run_dir = _run_dir(tmp_path, _ONE_ITEM)
+    _commit(repo, {"src/app.py": "x = 1\ny = 2\n"}, "root: initial import")
+    _commit(repo, {"src/app.py": "x = 3\n"}, "Q1: first item")
+    commit_hash = _short_hash(repo, "HEAD")
+
+    from nightshift.git import run_git as real_run_git
+
+    def fake_run_git(repo_path: Path, *args: str, timeout: float = 60) -> subprocess.CompletedProcess[str]:
+        if args and args[0] == "show":
+            return subprocess.CompletedProcess(list(args), 128, "", "fatal: bad revision")
+        return real_run_git(repo_path, *args, timeout=timeout)
+
+    monkeypatch.setattr(review_module, "run_git", fake_run_git)
+
+    code = main(["review", str(run_dir)])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out == (
+        f"Q1 first item ({commit_hash})\n"
+        "  files: 1 (+0 -0)  src/app.py\n"
+        "  tests: 0 -> 0\n"
+    )
