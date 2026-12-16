@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## [0.33.0] - 2026-12-16
+
+- review and docs: an item commit that removes tests now warns by name ("removes test <name> from <path>", five names per file plus one "removes N more tests" line), because a count cannot see a test swapped for another, and README and docs/ARCHITECTURE.md describe the warning
+
 ## [0.32.0] - 2026-12-16
 
 - supervise and status: git.untracked lists the ?? paths of porcelain status (None when git cannot answer) and a supervisor run logs one "left untracked: <paths>" line right before its final stop line for files that appeared while it worked; status shows that note in text and as left_untracked with --json

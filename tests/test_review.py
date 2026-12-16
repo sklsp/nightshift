@@ -105,6 +105,7 @@ def test_review_warns_when_tests_shrink(tmp_path: Path, capsys: pytest.CaptureFi
         "  files: 1 (+0 -4)  tests/test_app.py\n"
         "  tests: 3 -> 2\n"
         "  ! fewer tests in tests/test_app.py (3 -> 2)\n"
+        "  ! removes test test_three from tests/test_app.py\n"
     )
 
 
@@ -231,6 +232,8 @@ def test_review_warns_when_javascript_tests_shrink(tmp_path: Path, capsys: pytes
         "  files: 1 (+0 -2)  tests/app.test.mjs\n"
         "  tests: 5 -> 3\n"
         "  ! fewer tests in tests/app.test.mjs (5 -> 3)\n"
+        "  ! removes test five from tests/app.test.mjs\n"
+        "  ! removes test four from tests/app.test.mjs\n"
     )
 
 
@@ -251,6 +254,7 @@ def test_review_counts_async_python_tests(tmp_path: Path, capsys: pytest.Capture
         "  files: 1 (+0 -4)  tests/test_app.py\n"
         "  tests: 2 -> 1\n"
         "  ! fewer tests in tests/test_app.py (2 -> 1)\n"
+        "  ! removes test test_two from tests/test_app.py\n"
     )
 
 
@@ -360,6 +364,129 @@ def test_review_numstat_is_zero_when_git_show_fails(
         f"Q1 first item ({commit_hash})\n"
         "  files: 1 (+0 -0)  src/app.py\n"
         "  tests: 0 -> 0\n"
+    )
+
+
+def test_review_names_a_removed_test_even_when_the_count_grows(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # a commit that removes test_a and adds test_b and test_c must warn about test_a by name;
+    # the count alone goes up, so only the names catch this removal
+    repo, run_dir = _run_dir(tmp_path, _ONE_ITEM)
+    _commit(repo, {"tests/test_x.py": "def test_a():\n    pass\n"}, "root: initial import")
+    _commit(
+        repo,
+        {
+            "tests/test_x.py": (
+                "async def test_b():\n    pass\n\n\ndef test_c():\n    pass\n"
+            )
+        },
+        "Q1: first item",
+    )
+    commit_hash = _short_hash(repo, "HEAD")
+
+    code = main(["review", str(run_dir)])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out == (
+        f"Q1 first item ({commit_hash})\n"
+        "  files: 1 (+5 -1)  tests/test_x.py\n"
+        "  tests: 1 -> 2\n"
+        "  ! removes test test_a from tests/test_x.py\n"
+    )
+
+
+def test_review_gives_no_warning_when_only_tests_are_added(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    repo, run_dir = _run_dir(tmp_path, _ONE_ITEM)
+    _commit(repo, {"tests/test_x.py": "def test_one():\n    pass\n"}, "root: initial import")
+    _commit(
+        repo,
+        {"tests/test_x.py": "def test_one():\n    pass\n\n\ndef test_two():\n    pass\n"},
+        "Q1: first item",
+    )
+    commit_hash = _short_hash(repo, "HEAD")
+
+    code = main(["review", str(run_dir)])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out == (
+        f"Q1 first item ({commit_hash})\n"
+        "  files: 1 (+4 -0)  tests/test_x.py\n"
+        "  tests: 1 -> 2\n"
+    )
+
+
+def test_review_names_the_tests_of_a_deleted_test_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # a deleted file gives the warnings for all its tests; async def names too
+    repo, run_dir = _run_dir(tmp_path, _ONE_ITEM)
+    _commit(
+        repo,
+        {"tests/test_x.py": "def test_alpha():\n    pass\n\n\nasync def test_beta():\n    pass\n"},
+        "root: initial import",
+    )
+    _git(repo, "rm", "-q", "--", "tests/test_x.py")
+    _git(repo, "commit", "-q", "-m", "Q1: first item", "-m", "1 passed in 0.1s")
+    commit_hash = _short_hash(repo, "HEAD")
+
+    code = main(["review", str(run_dir)])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out == (
+        f"Q1 first item ({commit_hash})\n"
+        "  files: 1 (+0 -6)  tests/test_x.py\n"
+        "  tests: 2 -> 0\n"
+        "  ! fewer tests in tests/test_x.py (2 -> 0)\n"
+        "  ! removes test test_alpha from tests/test_x.py\n"
+        "  ! removes test test_beta from tests/test_x.py\n"
+    )
+
+
+def test_review_caps_removed_test_names_at_five_lines(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    seven = "".join(f"def test_{n:02d}():\n    pass\n\n\n" for n in range(1, 8))
+    repo, run_dir = _run_dir(tmp_path, _ONE_ITEM)
+    _commit(repo, {"tests/test_x.py": seven}, "root: initial import")
+    _git(repo, "rm", "-q", "--", "tests/test_x.py")
+    _git(repo, "commit", "-q", "-m", "Q1: first item", "-m", "1 passed in 0.1s")
+    commit_hash = _short_hash(repo, "HEAD")
+
+    code = main(["review", str(run_dir)])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out == (
+        f"Q1 first item ({commit_hash})\n"
+        "  files: 1 (+0 -28)  tests/test_x.py\n"
+        "  tests: 7 -> 0\n"
+        "  ! fewer tests in tests/test_x.py (7 -> 0)\n"
+        "  ! removes test test_01 from tests/test_x.py\n"
+        "  ! removes test test_02 from tests/test_x.py\n"
+        "  ! removes test test_03 from tests/test_x.py\n"
+        "  ! removes test test_04 from tests/test_x.py\n"
+        "  ! removes test test_05 from tests/test_x.py\n"
+        "  ! removes 2 more tests from tests/test_x.py\n"
+    )
+
+
+def test_review_warns_when_a_javascript_test_is_renamed(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # a renamed test (old name gone, new name added) is reported as removed; the reviewer decides.
+    # double and single quotes both count as plain strings
+    repo, run_dir = _run_dir(tmp_path, _ONE_ITEM)
+    _commit(repo, {"tests/app.test.ts": 'it("old", () => {})\n'}, "root: initial import")
+    _commit(repo, {"tests/app.test.ts": "it('new', () => {})\n"}, "Q1: first item")
+    commit_hash = _short_hash(repo, "HEAD")
+
+    code = main(["review", str(run_dir)])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out == (
+        f"Q1 first item ({commit_hash})\n"
+        "  files: 1 (+1 -1)  tests/app.test.ts\n"
+        "  tests: 1 -> 1\n"
+        "  ! removes test old from tests/app.test.ts\n"
     )
 
 

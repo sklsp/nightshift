@@ -564,7 +564,9 @@ def test_report_review_section_lists_warnings_by_item(
         f"- T1 first item: {_short_hash(repo, 'HEAD~1')}\n"
         f"- T2 second item: {_short_hash(repo, 'HEAD')} (38 min)\n"
         "run time: 38 min (first to last item commit)\n"
-        "\n## Review\n- T1: touches protected .github/ci.yml\n- T2: fewer tests in tests/test_app.py (3 -> 2)\n"
+        "\n## Review\n- T1: touches protected .github/ci.yml\n"
+        "- T2: fewer tests in tests/test_app.py (3 -> 2)\n"
+        "- T2: removes test test_three from tests/test_app.py\n"
     )
 
 
