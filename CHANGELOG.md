@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## [0.31.10] - 2026-12-16
+
+- cli error paths: tests for a broken run dir and missing git, no behaviour change: every command on a run.toml that is not valid TOML exits 1 with exactly one "error:" line and no traceback; build, commits, review and report refuse an items.md without any item the same way; report --out to a path whose parent folder does not exist ends in "error: could not write"; init refuses an existing run.toml or items.md (leaving it untouched) and a target that is a file
+- cli git helpers: tests for git missing, no behaviour change: _repo_check gives None when run_git raises FileNotFoundError; _branch_check then says "install git or put it on PATH"; _commit_dicts gives None (FileNotFoundError) or [] (exit 128, empty output); _print_commits prints the skipped note and "commits: none" for those; commits notes the skip and exits 0 when git is not on PATH; _rewrite_templates_line leaves an empty or absolute value and a line without templates alone, re-points a relative one keeping comment and line ending
+
 ## [0.31.9] - 2026-12-16
 
 - finish and git helpers: tests for git failures, no behaviour change: finish returns 1 with "git status failed: <stderr>", "git rm failed: ..." or "git commit failed: ..." and keeps the progress file (each test fails exactly one git call); on OSError or exit 128 current_branch gives "", git_dir and fingerprint give None, commit_log gives [] and content_changed returns every path given (the safe side)
