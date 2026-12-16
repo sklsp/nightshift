@@ -1,2 +1,0 @@
-- [x] U1. U1 the supervisor lock (514 passed in 59.63s)
-- [x] U2. U2 atomic writes and git failures (517 passed in 61.31s)
