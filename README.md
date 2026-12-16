@@ -25,13 +25,13 @@ run time: 3 min (first to last item commit)
 
 ## Track record
 
-`nightshift history` over forty-eight unattended runs on three projects (Iris, project B and nightshift itself) prints one row per run plus this total line:
+`nightshift history` over two hundred three unattended runs on six projects (Iris, nightshift itself and four private projects) prints one row per run plus this total line:
 
 ```
-48 runs, 104/104 items, 27 h 4 min, 58 sessions, 7 warnings
+203 runs, 353/369 items, 67 h 7 min, 266 sessions, 24 warnings
 ```
 
-The forty-eight runs are twenty-five on Iris (an open-source desktop assistant), fifteen on project B and eight on nightshift itself; all one hundred four items were committed in fifty-eight agent sessions with seven review warnings, and every commit was reviewed (by Claude, as described under "How this was built") before it was merged. Runs from before nightshift had a supervisor log are not counted: Iris runs 1 through 63, project B runs 1 through 13 and nightshift runs 1 through 26.
+The runs are thirty-five on Iris (an open-source desktop assistant), thirty-six on nightshift itself and one hundred thirty-two on four private projects. Three hundred fifty-three of the three hundred sixty-nine items were committed in two hundred sixty-six agent sessions with twenty-four review warnings; the other sixteen belong to runs that ended before every item was done (stopped, blocked or out of sessions) and are counted as not done. Every commit was reviewed (by Claude, as described under "How this was built") before it was merged. Runs from before nightshift had a supervisor log are not counted, and neither are benchmark runs that compared models on copies of a project.
 
 docs/ARCHITECTURE.md explains how nightshift works inside: the life of a run, every module and the supervisor's rules.
 The suite includes an end to end test that drives a fake agent through a real run: supervise launches it as a subprocess and watches it commit every item until the progress file is fully ticked.
