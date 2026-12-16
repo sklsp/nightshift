@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## [0.31.9] - 2026-12-16
+
+- finish: refuses with a clear message when one of its git calls fails: "git status failed: <stderr>", "git rm failed: ..." or "git commit failed: ...", each returning 1 and leaving the progress file in place; tests fail exactly one call so each step is proven on its own, and the git helpers gain OSError / exit-128 failure tests
+
 ## [0.31.8] - 2026-12-16
 
 - gate: tests for the gate states, no behaviour change: none, running, stale (aged log, no done), a log without a pytest summary line and an empty done file in state and last_gate_line; wait prints GATE STALE without sleeping and RUNNING with the last percent and the next poll number; _mode for a missing, empty, file and start mode file

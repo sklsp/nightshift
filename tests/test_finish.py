@@ -11,6 +11,7 @@ import pytest
 
 from nightshift.config import RunConfig
 from nightshift.finish import run_finish
+from nightshift.git import run_git as real_run_git
 from nightshift.supervise import _LOCK_NAME, supervisor_lock_held, supervisor_lock_holder_run
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git not on PATH")
@@ -208,4 +209,55 @@ def test_finish_when_the_file_is_already_gone(
     assert run_finish(_config(tmp_path)) == 0
     out = capsys.readouterr().out
     assert "PROGRESS-fin.md already gone; nothing to do" in out
+    assert _git(repo, "rev-parse", "HEAD") == before
+
+
+def _fail_one_git_call(monkeypatch: pytest.MonkeyPatch, fail_args: tuple[str, ...], stderr: str) -> None:
+    """Wrap nightshift.finish's run_git so only calls starting with fail_args fail; the rest go to real git.
+
+    Failing exactly one call proves that finish refuses at its own step instead of an earlier or later one.
+    """
+
+    def fake(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        if args[: len(fail_args)] == fail_args:
+            return subprocess.CompletedProcess(["git", *args], 128, "", stderr)
+        return real_run_git(repo, *args)
+
+    monkeypatch.setattr("nightshift.finish.run_git", fake)
+
+
+def test_finish_refuses_when_git_status_fails(
+    tmp_path: Path, git_template: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _make_repo(tmp_path, git_template)
+    _fail_one_git_call(monkeypatch, ("--no-optional-locks", "status"), "fatal: simulated status failure")
+
+    assert run_finish(_config(tmp_path)) == 1
+    err = capsys.readouterr().err
+    assert err == "git status failed: fatal: simulated status failure\n"
+    assert (repo / "PROGRESS-fin.md").is_file()
+
+
+def test_finish_refuses_when_git_rm_fails(
+    tmp_path: Path, git_template: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _make_repo(tmp_path, git_template)
+    _fail_one_git_call(monkeypatch, ("rm", "-q"), "fatal: simulated rm failure")
+
+    assert run_finish(_config(tmp_path)) == 1
+    err = capsys.readouterr().err
+    assert err == "git rm failed: fatal: simulated rm failure\n"
+    assert (repo / "PROGRESS-fin.md").is_file()
+
+
+def test_finish_refuses_when_git_commit_fails(
+    tmp_path: Path, git_template: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _make_repo(tmp_path, git_template)
+    before = _git(repo, "rev-parse", "HEAD")
+    _fail_one_git_call(monkeypatch, ("commit",), "fatal: simulated commit failure")
+
+    assert run_finish(_config(tmp_path)) == 1
+    err = capsys.readouterr().err
+    assert err == "git commit failed: fatal: simulated commit failure\n"
     assert _git(repo, "rev-parse", "HEAD") == before
