@@ -68,6 +68,23 @@ def fingerprint(repo: Path) -> str | None:
     return f"{head.stdout.strip()}\n{status.stdout}"
 
 
+def untracked(repo: Path) -> set[str] | None:
+    """Return repo-relative paths of every ?? line in porcelain status, or None when git cannot answer.
+
+    Ignored files never show up here because git leaves them out; an untracked folder is one path
+    ending in "/", exactly as porcelain reports it. A failing status counts as unknown (None) so a
+    caller can tell "nothing new" from "git did not answer".
+    """
+    try:
+        # --no-optional-locks: this read must never take the index lock an agent commit needs
+        result = run_git(repo, "--no-optional-locks", "status", "--porcelain")
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    return {line[3:].strip() for line in result.stdout.splitlines() if len(line) >= 4 and line.startswith("??")}
+
+
 def content_changed(repo: Path, paths: list[str]) -> list[str]:
     """Return the given repo-relative paths whose working-tree content differs from HEAD by more than line endings.
 

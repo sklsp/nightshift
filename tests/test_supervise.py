@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -149,6 +150,119 @@ def test_supervise_finishes_when_progress_gets_ticked(tmp_path: Path, monkeypatc
         "session 1 ended: 2/2 done, 0 blocked",
         "supervisor stops: all items done",
     ]
+
+
+def _scripted_untracked(results: list[set[str] | None]) -> Callable[[Path], set[str] | None]:
+    """Stand in for git.untracked, returning each scripted result on the next call."""
+    calls = {"n": 0}
+
+    def untracked(repo: Path) -> set[str] | None:
+        index = min(calls["n"], len(results) - 1)
+        calls["n"] += 1
+        return results[index]
+
+    return untracked
+
+
+def _agent_that_ticks_every_item(monkeypatch: pytest.MonkeyPatch, config: RunConfig) -> None:
+    """The agent looks running for two polls and ticks every item at the third; then it has ended."""
+    calls = {"n": 0}
+
+    def fake_is_running(cfg: RunConfig, quiet: bool = False) -> bool:
+        calls["n"] += 1
+        if calls["n"] == 3:
+            (config.repo / "PROGRESS-sup.md").write_text(_TICKED, encoding="utf-8")
+        return calls["n"] in (2, 3)
+
+    monkeypatch.setattr(agent_module, "is_running", fake_is_running)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
+
+
+def test_supervise_notes_new_untracked_files_right_before_the_stop_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config, run_dir = _setup(tmp_path, _UNTICKED, max_sessions=5)
+    clock = Clock()
+    _agent_that_ticks_every_item(monkeypatch, config)
+
+    logs: list[str] = []
+    code = supervise(
+        config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append,
+        fingerprint=no_fingerprint, git_dir=no_git_dir,
+        untracked=_scripted_untracked([{"inbox/"}, {"inbox/", "scratch_out.txt"}]),
+    )
+
+    assert code == 0
+    # the note sits right before the stop line and nothing is logged after it
+    assert logs == [
+        "launched the agent (exit 0)",
+        "session 1 ended: 2/2 done, 0 blocked",
+        "left untracked: scratch_out.txt",
+        "supervisor stops: all items done",
+    ]
+
+
+def test_supervise_no_untracked_note_when_nothing_new_appeared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config, run_dir = _setup(tmp_path, _UNTICKED, max_sessions=5)
+    clock = Clock()
+    _agent_that_ticks_every_item(monkeypatch, config)
+
+    logs: list[str] = []
+    code = supervise(
+        config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append,
+        fingerprint=no_fingerprint, git_dir=no_git_dir,
+        untracked=_scripted_untracked([{"scratch_out.txt"}, {"scratch_out.txt"}]),
+    )
+
+    assert code == 0
+    assert logs == [
+        "launched the agent (exit 0)",
+        "session 1 ended: 2/2 done, 0 blocked",
+        "supervisor stops: all items done",
+    ]
+
+
+@pytest.mark.parametrize("results", [[None, {"scratch_out.txt"}], [{"inbox/"}, None]])
+def test_supervise_no_untracked_note_when_either_read_is_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, results: list[set[str] | None]
+) -> None:
+    config, run_dir = _setup(tmp_path, _UNTICKED, max_sessions=5)
+    clock = Clock()
+    _agent_that_ticks_every_item(monkeypatch, config)
+
+    logs: list[str] = []
+    code = supervise(
+        config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append,
+        fingerprint=no_fingerprint, git_dir=no_git_dir,
+        untracked=_scripted_untracked(results),
+    )
+
+    assert code == 0
+    assert logs == [
+        "launched the agent (exit 0)",
+        "session 1 ended: 2/2 done, 0 blocked",
+        "supervisor stops: all items done",
+    ]
+
+
+def test_supervise_note_shows_the_first_five_of_many_new_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config, run_dir = _setup(tmp_path, _UNTICKED, max_sessions=5)
+    clock = Clock()
+    _agent_that_ticks_every_item(monkeypatch, config)
+
+    logs: list[str] = []
+    code = supervise(
+        config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append,
+        fingerprint=no_fingerprint, git_dir=no_git_dir,
+        untracked=_scripted_untracked([set(), {"p1.txt", "p2.txt", "p3.txt", "p4.txt", "p5.txt", "p6.txt", "p7.txt"}]),
+    )
+
+    assert code == 0
+    assert logs[-2] == "left untracked: p1.txt, p2.txt, p3.txt, p4.txt, p5.txt (and 2 more)"
 
 
 def test_supervise_stops_at_max_sessions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

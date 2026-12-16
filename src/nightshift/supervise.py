@@ -374,6 +374,7 @@ def supervise(
     fingerprint: Callable[[Path], str | None] = git.fingerprint,
     alive: Callable[[int], bool] = _pid_alive,
     git_dir: Callable[[Path], Path | None] = git.git_dir,
+    untracked: Callable[[Path], set[str] | None] = git.untracked,
 ) -> int:
     """Relaunch the agent until every item is done or a stop condition hits."""
     total = len(load_items(run_dir))
@@ -419,17 +420,30 @@ def supervise(
         else:
             _log_with_events(f"agent may still be running: session {session}")
 
+    # The untracked set at run start (after the branch and lock checks); None means no note can be made.
+    untracked_start: set[str] | None = None
+
     def _stop_supervising(code: int, reason: str, *, finished: bool = False, fatal: bool = False) -> int:
-        """Make sure no agent is left running, then log the one final 'supervisor stops:' line."""
+        """Make sure no agent is left running, then log files it left behind plus the final 'supervisor stops:' line."""
         if not finished:
             if fatal:
                 _stop_leftover_agent()
             else:
                 _wait_for_agent_to_stop()
+        # One note about what the agent left behind, right before the stop line. When either read is
+        # None (git could not answer, or no snapshot was taken yet), say nothing rather than guess.
+        if untracked_start is not None:
+            fresh = untracked(config.repo)
+            new_paths = sorted(fresh - untracked_start) if fresh is not None else []
+            if new_paths:
+                shown = ", ".join(new_paths[:5])
+                more = f" (and {len(new_paths) - 5} more)" if len(new_paths) > 5 else ""
+                _log_with_events(f"left untracked: {shown}{more}")
         _log_with_events(f"supervisor stops: {reason}")
         return code
 
     def _run() -> int:
+        nonlocal untracked_start
         if config.branch:
             actual = git.current_branch(config.repo)
             if actual != config.branch:
@@ -441,6 +455,8 @@ def supervise(
             reason = f"lock held by pid {holder}" if holder is not None else "lock held by another supervisor"
             return _stop_supervising(2, reason)
         try:
+            # Snapshot for the "left untracked" note, taken once here after the branch and lock checks.
+            untracked_start = untracked(config.repo)
             last_poll = now() - config.poll_seconds  # allow an immediate first check
             empty_streak = 0
             launch_failures = 0
