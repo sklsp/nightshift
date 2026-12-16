@@ -1,2 +1,2 @@
 - [x] Z1. Z1 history, report and review (524 passed in 64.27s)
-- [ ] Z2. Z2 commits and agent
+- [x] Z2. Z2 commits and agent (529 passed in 64.18s)

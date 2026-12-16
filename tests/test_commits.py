@@ -233,3 +233,33 @@ def test_protected_lines_follow_commit_order(tmp_path: Path, git_template: Path)
         f"{second[:7]} touches protected .github/workflows/build.yml",
         f"{first[:7]} touches protected .github/ci.yml",
     ]
+
+
+def test_changed_files_failure_raises_commit_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A broken diff-tree must not pass silently as "no files changed": the git stderr reaches the message.
+    from nightshift import commits as commits_module
+    from nightshift.commits import CommitError, changed_files
+
+    def fake_run_git(repo_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        assert args[0] == "diff-tree"
+        return subprocess.CompletedProcess(list(args), 128, "", "boom")
+
+    monkeypatch.setattr(commits_module, "run_git", fake_run_git)
+
+    with pytest.raises(CommitError) as excinfo:
+        changed_files(tmp_path, "abc1234")
+
+    assert str(excinfo.value) == "git diff-tree failed: boom"
+
+
+def test_commit_report_without_base_returns_empty(
+    tmp_path: Path, git_template: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # No base means no range to check against (a fresh repo without commits): commit_report stays silent.
+    from nightshift import commits as commits_module
+
+    _repo, run_dir = _make_run(tmp_path, git_template)
+    config, items = _config_and_items(run_dir)
+    monkeypatch.setattr(commits_module, "resolve_base", lambda cfg: None)
+
+    assert commit_report(config, items) == []

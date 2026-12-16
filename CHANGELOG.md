@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## [0.31.12] - 2026-12-16
+
+- commits and agent: tests for the remaining error paths, no behaviour change: changed_files raises CommitError "git diff-tree failed: <stderr>" when git exits non-zero instead of passing silently as "no files changed"; commit_report returns [] when no range base can be resolved; last_launch_output_line reads only the lines after the LAST "# " header (an older entry's body never leaks in), strips ANSI escapes and gives None for a log of headers and blank lines alone; stop with an empty agent.stop spawns no process at all
+
 ## [0.31.11] - 2026-12-16
 
 - supervise: tests for the supervisor lock, no behaviour change: an unreadable lock is replaced with a log line, a lock held by a live supervisor makes a second one refuse and stays untouched, a dead holder's lock is replaced, a failed lock write removes its temp file and raises, _lock_holder_pid reads a plain pid or gives None, alive() on POSIX maps os.kill's errors
