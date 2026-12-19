@@ -289,3 +289,139 @@ def test_the_written_hook_file_answers_a_real_payload(tmp_path: Path) -> None:
     )
     assert json.loads(result.stdout.strip().splitlines()[-1]) == {"cancel": False}  # the plain command goes on
     assert blocked_count(run_dir) == 1  # and adds nothing to the log
+
+
+# the rules added after the first port: recursive deletes, kill through a list, writes to GitHub, and reading about it
+BLOCK_MORE = [
+    'Remove-Item -Recurse -Force D:/',
+    'Remove-Item D:\\project -Recurse -Force',
+    'Remove-Item -Path "D:/project" -Recurse',
+    'Remove-Item C:/Users -Recurse',
+    'rm -rf /',
+    'rm -rf /d/project',
+    'rm -fr ~',
+    'rm -r $HOME/',
+    'rd /s /q D:\\project',
+    'rm -rf /d/*',
+    'cd D:/x; rm -rf D:/',
+    'Remove-Item dist, D:/project -Recurse',
+    'Remove-Item $env:USERPROFILE -Recurse -Force',
+    'ps -ef | grep python | xargs kill -9',
+    'kill $(pgrep python)',
+    'kill -9 -1',
+    "Stop-Process -Name 'python' -Id 5",
+    "wmic process where name='python.exe' call terminate",
+    "bash -c 'git push'",
+    'git checkout -- .',
+    'git checkout .',
+    'git restore .',
+    'git branch -D main',
+    'gh api -X DELETE repos/a/b',
+    'npm publish',
+    'sudo reboot',
+    'cmd /c taskkill /f /im node.exe',
+    'powershell -Command "Stop-Process -Name python"',
+    'rg foo src; Stop-Process -Name python',
+    'git log; git push',
+    'Get-Content "$(Stop-Process -Name python)"',
+    'cat a.txt | xargs kill',
+    'Get-Process python -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID } | Stop-Process -Force',
+    'git -C D:/x push origin main',
+    'git -C "D:/my repo" push -u origin x',
+]
+
+ALLOW_MORE = [
+    'Remove-Item D:/project/dist -Recurse -Force',
+    'Remove-Item dist -Recurse',
+    'rm -rf build',
+    'rm -rf /d/project/dist',
+    'rm -rf ./out /tmp/proef-1',
+    'Remove-Item -LiteralPath D:/project/.pytest_out.txt',
+    'rd /s /q D:\\project\\dist',
+    'Remove-Item $env:TEMP/x -Recurse',
+    'kill 1234',
+    'kill -9 4711',
+    'Stop-Process -Id 12, 13',
+    'Get-Content killall.md',
+    "Select-String -Pattern 'taskkill' docs/LESSONS.md",
+    "rg 'Stop-Process' src",
+    'git log --grep push',
+    'git checkout -- src/a.py',
+    'git restore src/a.py',
+    'git checkout main',
+    'git branch -d old',
+    'gh api repos/a/b',
+    'git show HEAD:src/guard.py',
+    'Get-ChildItem D:/ -Recurse | Select-Object -First 5',
+    'npm test',
+    'python -m pytest tests/test_kill.py',
+]
+
+
+@pytest.mark.parametrize("command", BLOCK_MORE)
+def test_blocks_more(command: str) -> None:
+    assert verdict(command) is not None, command
+
+
+@pytest.mark.parametrize("command", ALLOW_MORE)
+def test_allows_more(command: str) -> None:
+    assert verdict(command) is None, command
+
+
+def _hook_answer(path: Path, command: str) -> dict[str, object]:
+    """What the written hook file answers for one command string; the command itself is never run."""
+    payload = json.dumps(_payload("run_commands", {"commands": [command]}), ensure_ascii=False).encode("utf-8")
+    result = subprocess.run([sys.executable, str(path)], input=payload, capture_output=True, timeout=120)
+    assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
+    answer = json.loads(result.stdout.decode("utf-8"))
+    assert isinstance(answer, dict)
+    return answer
+
+
+def test_the_hook_names_the_python_that_has_nightshift(tmp_path: Path) -> None:
+    """Cline starts the hook with any python it finds; only the one written into the file surely has nightshift."""
+    text = install(tmp_path / "repo", tmp_path / "run").read_text(encoding="utf-8")
+    assert f"PYTHON = {json.dumps(sys.executable)}\n" in text
+    assert "[PYTHON, " in text
+    assert "sys.executable" not in text
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (f"PYTHON = {json.dumps(sys.executable)}", 'PYTHON = "no-such-python-here"'),  # the python is gone
+        ('"-m", "nightshift", "guard-hook", RUN_DIR', '"-m", "no_such_module_here"'),  # nightshift is not installed
+        ('"-m", "nightshift", "guard-hook", RUN_DIR', '"-c", "pass"'),  # it answers nothing
+        ('"-m", "nightshift", "guard-hook", RUN_DIR', '"-c", "print(1)"'),  # it answers something else
+    ],
+)
+def test_a_guard_that_cannot_answer_lets_nothing_through(tmp_path: Path, old: str, new: str) -> None:
+    path = install(tmp_path / "repo", tmp_path / "run")
+    text = path.read_text(encoding="utf-8")
+    assert text.count(old) == 1
+    path.write_text(text.replace(old, new), encoding="utf-8")
+
+    answer = _hook_answer(path, "echo hi")
+
+    assert answer["cancel"] is True
+    assert str(answer["errorMessage"]).startswith("the nightshift guard cannot start: ")
+
+
+def test_unusual_letters_never_get_a_command_past_the_guard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The payload is UTF-8; a python that reads stdin as cp1252 has no letter for one of these bytes."""
+    monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
+    monkeypatch.delenv("PYTHONUTF8", raising=False)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    path = install(tmp_path / "repo", run_dir)
+
+    assert "overrideInput" in _hook_answer(path, "git push # \u00cd \u2713")
+    assert _hook_answer(path, "echo \u00cd \u2713") == {"cancel": False}
+
+
+def test_retarget_renews_a_hook_from_another_version(tmp_path: Path) -> None:
+    path = install(tmp_path / "repo", tmp_path / "run")
+    assert retarget(tmp_path / "repo", tmp_path / "run") is False
+    path.write_text(path.read_text(encoding="utf-8") + "# older\n", encoding="utf-8")
+    assert retarget(tmp_path / "repo", tmp_path / "run") is True
+    assert "# older" not in path.read_text(encoding="utf-8")

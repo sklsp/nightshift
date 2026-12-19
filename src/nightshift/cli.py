@@ -265,7 +265,6 @@ def main(argv: list[str] | None = None) -> int:
         return _gate(args)
     if args.command == "guard-hook":
         return _guard_hook(args.run_dir)
-
     if args.command == "guard":
         return _guard(args.run_dir, remove=args.remove)
     parser.print_help()
@@ -1048,31 +1047,27 @@ def _unblock(run_dir: Path, item: str) -> int:
 def _guard_hook(run_dir: Path) -> int:
     """Answer one Cline hook payload from stdin with decide(...), printed as one JSON line; always exit 0.
 
-    The host reads the exit code, so any other answer here would fail every command it guards. A run.toml that cannot
-    be read costs only the extra rules, and a payload that is not a JSON object gets {"cancel": false} with one line on
-    stderr instead of silently going through."""
-    extra: list[tuple[str, str]] = []
+    A run.toml that cannot be read costs only the extra rules. Everything else that goes wrong is a refusal: Cline runs
+    the command when a hook crashes, so a payload that is no JSON object, or any unexpected error, must answer cancel.
+    The payload is UTF-8 whatever the code page of the console is."""
     try:
-        config = load_config(run_dir)
-        extra = [(pattern, reason) for pattern, reason in config.block]
-    except ConfigError as error:
-        print(f"guard-hook: {error}", file=sys.stderr)
-
-    raw = sys.stdin.read()
-    try:
-        parsed = json.loads(raw) if raw.strip() else None
-    except ValueError:
-        parsed = None
-    payload = {str(key): value for key, value in parsed.items()} if isinstance(parsed, dict) else None
-    if payload is None:
-        print(json.dumps({"cancel": False}))
-        print("guard-hook: the payload is not a JSON object, nothing was decided", file=sys.stderr)
-        return 0
-
-    answer = decide(payload, extra=extra)
-    hit = offending(payload, extra=extra)
-    if hit is not None:
-        _log_blocked(run_dir, command_text=hit[0], why=hit[1])
+        extra: list[tuple[str, str]] = []
+        try:
+            extra = [(pattern, reason) for pattern, reason in load_config(run_dir).block]
+        except ConfigError as error:
+            print(f"guard-hook: {error}", file=sys.stderr)
+        buffer = getattr(sys.stdin, "buffer", None)
+        raw = buffer.read().decode("utf-8", "replace") if buffer is not None else sys.stdin.read()
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            raise ValueError("the payload is not a JSON object")
+        payload = {str(key): value for key, value in parsed.items()}
+        answer = decide(payload, extra=extra)
+        hit = offending(payload, extra=extra)
+        if hit is not None:
+            _log_blocked(run_dir, command_text=hit[0], why=hit[1])
+    except Exception as error:
+        answer = {"cancel": True, "errorMessage": f"the nightshift guard could not judge this command: {error}"}
     print(json.dumps(answer))
     return 0
 

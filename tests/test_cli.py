@@ -1856,19 +1856,20 @@ def test_guard_hook_applies_a_pattern_from_agent_block(
     assert "the word is not for the agent" in str(answer["blocked"])
 
 
-def test_guard_hook_broken_payload_prints_cancel_false_and_one_stderr_line(
+def test_guard_hook_broken_payload_is_a_refusal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
     run_dir = _make_run(tmp_path, repo)
 
-    code, out, err = _run_guard_hook(run_dir, monkeypatch, "not json at all", capsys)
+    for payload in ("not json at all", "", "[1, 2]"):
+        code, out, _err = _run_guard_hook(run_dir, monkeypatch, payload, capsys)
 
-    assert code == 0
-    assert out.strip() == '{"cancel": false}'
-    lines = [line for line in err.splitlines() if line.strip()]
-    assert len(lines) == 1
+        assert code == 0
+        answer = json.loads(out)
+        assert answer["cancel"] is True
+        assert answer["errorMessage"].startswith("the nightshift guard could not judge this command: ")
 
 
 def test_guard_hook_still_blocks_when_run_toml_is_broken(
