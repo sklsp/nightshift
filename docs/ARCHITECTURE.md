@@ -57,6 +57,7 @@ sequenceDiagram
 | `src/nightshift/git.py` | Small helpers around git: `run_git`, `current_branch`, `git_dir`, `fingerprint` (HEAD plus status text), `content_changed` (a tracked change that is only line endings does not count as uncommitted) and `commit_log`. |
 | `src/nightshift/progress.py` | Reads PROGRESS-<name>.md into a `Progress` with done, blocked and next item; an unticked line ending in BLOCKED counts as resolved. |
 | `src/nightshift/finish.py` | Drops PROGRESS-<name>.md once every item is done or blocked: refuses while a live supervisor holds the repo lock, when items are still open, on uncommitted tracked changes (a change that is only line endings does not count; `content_changed` in `src/nightshift/git.py` decides) or on the wrong branch, then commits the removal (`run_finish`). |
+| `src/nightshift/guard.py` | The command rules of the guard: a verdict per shell command before it runs (`verdict`, `decide`), with extra (pattern, reason) pairs a run can add. Standard library only and no nightshift import so it starts fast; the lms and conceptkit rules stay out because they fit one computer or project. |
 
 ## The supervisor's rules and why each exists
 
