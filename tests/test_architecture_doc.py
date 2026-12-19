@@ -81,6 +81,7 @@ def test_doc_mentions_the_031_behaviours() -> None:
         ('"supervisor stops:"', "the final stop line every exit logs"),
         ("_stop_leftover_agent", "stopping a still-running session before a fatal exit"),
         ("_wait_for_agent_to_stop", "waiting for the agent to end before an unfinished exit"),
+        ("_stop_agent", "checking that a stop really ended the agent"),
     )
     for needle, what in checks:
         assert needle in text, f"docs/ARCHITECTURE.md no longer mentions {what}"

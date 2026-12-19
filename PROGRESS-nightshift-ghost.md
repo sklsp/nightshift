@@ -1,3 +1,3 @@
 - [x] H1. H1 two new settings (566 passed in 75.84s)
 - [x] H2. H2 the supervisor checks that a stop worked (576 passed in 75.57s)
-- [ ] H3. H3 doctor and the docs say it
+- [x] H3. H3 doctor and the docs say it (578 passed in 77.29s)

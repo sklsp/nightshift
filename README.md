@@ -119,7 +119,7 @@ The progress file is written atomically, a temp file replaced over the old name,
 
 Every exit ends with one final `supervisor stops: <reason>` line, so a finished run always says why it stopped; an unexpected exception is logged as `supervisor stops: crashed: ...` with its traceback and re-raised.
 
-Before an unfinished exit the agent is checked once more: a fatal exit stops a still-running session (or warns when no stop command is configured) and any other exit waits until the session ends, so no agent is left running behind the supervisor.
+Before an unfinished exit the agent is checked once more: a fatal exit stops a still-running session (or warns when no stop command is configured) and any other exit waits until the session ends, so no agent is left running behind the supervisor. Every stop ask then watches HEAD plus status until they stay unchanged for `agent.stop_settle_seconds`, logging the first change and running `agent.stop_fallback` once when one is set, so a relaunch never races the writes a stopping session leaves behind.
 
 The start spec also carries the rules the agent must follow while it works; two of them say to leave nothing running (stop every process you started by its pid, bind servers to 127.0.0.1 only) and to add nothing extra (no links, credit lines or brand names the item does not ask for).
 
