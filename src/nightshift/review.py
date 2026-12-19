@@ -233,6 +233,51 @@ def _expectations(source: str) -> dict[str, list[str]]:
     return expectations
 
 
+_JS_CHECK_STARTS = ("assert", "expect(", "await assert", "await expect")
+
+
+def _js_expectations(source: str) -> dict[str, list[str]]:
+    """Return the check texts of every named js/ts test in source; a line scan, no parser.
+
+    A test starts at a line for which _is_js_test_line is true and that has a plain name (_JS_TEST_NAME);
+    it runs to the next such line or the end of the file. Inside it, a check starts at a line whose
+    stripped text starts with "assert", "expect(", "await assert" or "await expect"; it takes that line
+    and the following ones until the count of "(" minus ")" is 0 or lower, at most 60 lines. The text is
+    all of it with every run of whitespace replaced by one space, outer spaces trimmed and a trailing ";"
+    removed, so re-indenting changes nothing. When two tests share a name their texts go together under that
+    name.
+    """
+    lines = source.splitlines()
+    starts = [i for i, line in enumerate(lines) if _is_js_test_line(line) and _JS_TEST_NAME.match(line.lstrip())]
+    expectations: dict[str, list[str]] = {}
+    for position, start in enumerate(starts):
+        end = starts[position + 1] if position + 1 < len(starts) else len(lines)
+        name_match = _JS_TEST_NAME.match(lines[start].lstrip())
+        if name_match is None:
+            continue
+        name = name_match.group(2)
+        texts: list[str] = []
+        index = start
+        while index < end:
+            stripped = lines[index].lstrip()
+            if not any(stripped.startswith(token) for token in _JS_CHECK_STARTS):
+                index += 1
+                continue
+            taken = [lines[index]]
+            balance = taken[0].count("(") - taken[0].count(")")
+            while balance > 0 and len(taken) < 60 and index + 1 < end:
+                index += 1
+                taken.append(lines[index])
+                balance += lines[index].count("(") - lines[index].count(")")
+            text = re.sub(r"\s+", " ", "\n".join(taken)).strip()
+            if text.endswith(";"):
+                text = text[:-1]
+            texts.append(text)
+            index += 1
+        expectations.setdefault(name, []).extend(texts)
+    return expectations
+
+
 def _changed_expectation_warnings(repo: Path, commit_hash: str, path: str) -> list[str]:
     """Return 'changes what <name> expects ...' warnings for checks a test lost between the revisions.
 
@@ -245,8 +290,9 @@ def _changed_expectation_warnings(repo: Path, commit_hash: str, path: str) -> li
     new_source = _file_source(repo, commit_hash, path)
     if old_source is None or new_source is None:
         return []
-    old = _expectations(old_source)
-    new = _expectations(new_source)
+    extractor = _expectations if path.endswith(".py") else _js_expectations
+    old = extractor(old_source)
+    new = extractor(new_source)
     counts: dict[str, int] = {}
     for name in sorted(set(old) & set(new)):
         gone = Counter(old[name]) - Counter(new[name])
@@ -277,8 +323,7 @@ def _warnings_for(
         if after < before:
             warnings.append(f"fewer tests in {path} ({before} -> {after})")
         warnings.extend(_removed_warnings(config.repo, commit_hash, path))
-        if path.endswith(".py"):
-            warnings.extend(_changed_expectation_warnings(config.repo, commit_hash, path))
+        warnings.extend(_changed_expectation_warnings(config.repo, commit_hash, path))
     if len(paths) > 15:
         warnings.append(f"more than 15 files ({len(paths)})")
     return warnings

@@ -765,3 +765,119 @@ def test_expectations_merges_duplicate_names_and_rejects_broken_source() -> None
     source = "def test_same():\n    assert x == 1\n\n\nclass C:\n    def test_same(self):\n        assert y == 2\n"
     assert _expectations(source) == {"test_same": ["assert x == 1", "assert y == 2"]}
     assert _expectations("def (:") == {}
+
+
+def test_review_names_a_changed_js_assert_equal(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # a node:test file whose assert.equal changed must warn by the test name
+    old = "import { test } from 'node:test'\ntest('adds', () => {\n  assert.equal(add(1), 2)\n})\n"
+    new = "import { test } from 'node:test'\ntest('adds', () => {\n  assert.equal(add(1), 3)\n})\n"
+    repo, run_dir = _run_dir(tmp_path, _ONE_ITEM)
+    _commit(repo, {"tests/app.test.mjs": old}, "root: initial import")
+    _commit(repo, {"tests/app.test.mjs": new}, "Q1: first item")
+
+    code = main(["review", str(run_dir)])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out == (
+        f"Q1 first item ({_short_hash(repo, 'HEAD')})\n"
+        "  files: 1 (+1 -1)  tests/app.test.mjs\n"
+        "  tests: 1 -> 1\n"
+        "  ! changes what adds expects in tests/app.test.mjs (1 check gone)\n"
+    )
+
+
+def test_review_names_a_changed_typescript_expect_to_be(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # a .spec.ts file whose expect(...).toBe changed must warn by the it name
+    old = "it('renders', () => {\n  expect(view.count()).toBe(1)\n})\n"
+    new = "it('renders', () => {\n  expect(view.count()).toBe(2)\n})\n"
+    repo, run_dir = _run_dir(tmp_path, _ONE_ITEM)
+    _commit(repo, {"tests/view.spec.ts": old}, "root: initial import")
+    _commit(repo, {"tests/view.spec.ts": new}, "Q1: first item")
+
+    code = main(["review", str(run_dir)])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out == (
+        f"Q1 first item ({_short_hash(repo, 'HEAD')})\n"
+        "  files: 1 (+1 -1)  tests/view.spec.ts\n"
+        "  tests: 1 -> 1\n"
+        "  ! changes what renders expects in tests/view.spec.ts (1 check gone)\n"
+    )
+
+
+def test_review_names_a_js_check_spread_over_lines_where_one_value_changed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # one check over three lines with unbalanced parentheses; changing a value is still one gone check
+    old = "it('spans', () => {\n  expect(\n    normalize(raw)\n  ).toBe(42)\n})\n"
+    new = "it('spans', () => {\n  expect(\n    normalize(raw)\n  ).toBe(43)\n})\n"
+    repo, run_dir = _run_dir(tmp_path, _ONE_ITEM)
+    _commit(repo, {"tests/app.test.mjs": old}, "root: initial import")
+    _commit(repo, {"tests/app.test.mjs": new}, "Q1: first item")
+
+    code = main(["review", str(run_dir)])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out == (
+        f"Q1 first item ({_short_hash(repo, 'HEAD')})\n"
+        "  files: 1 (+1 -1)  tests/app.test.mjs\n"
+        "  tests: 1 -> 1\n"
+        "  ! changes what spans expects in tests/app.test.mjs (1 check gone)\n"
+    )
+
+
+def test_review_gives_no_js_warning_when_a_test_only_gains_a_check(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # adding a second check keeps every old text; nothing is gone so nothing warns
+    repo, run_dir = _run_dir(tmp_path, _ONE_ITEM)
+    _commit(repo, {"tests/app.test.mjs": "it('gains', () => {\n  assert.equal(a, 1)\n})\n"}, "root: initial import")
+    _commit(
+        repo,
+        {"tests/app.test.mjs": "it('gains', () => {\n  assert.equal(a, 1)\n  expect(b).toBe(2)\n})\n"},
+        "Q1: first item",
+    )
+
+    code = main(["review", str(run_dir)])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out == (
+        f"Q1 first item ({_short_hash(repo, 'HEAD')})\n"
+        "  files: 1 (+1 -0)  tests/app.test.mjs\n"
+        "  tests: 1 -> 1\n"
+    )
+
+
+def test_review_gives_no_js_warning_when_a_check_is_only_reindented(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # the check text collapses whitespace runs, so a pure re-indent changes nothing
+    repo, run_dir = _run_dir(tmp_path, _ONE_ITEM)
+    _commit(repo, {"tests/app.test.mjs": "it('same', () => {\n  assert.equal(x, 1)\n})\n"}, "root: initial import")
+    _commit(
+        repo,
+        {"tests/app.test.mjs": "it('same', () => {\n      assert.equal(x, 1)\n})\n"},
+        "Q1: first item",
+    )
+
+    code = main(["review", str(run_dir)])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out == (
+        f"Q1 first item ({_short_hash(repo, 'HEAD')})\n"
+        "  files: 1 (+1 -1)  tests/app.test.mjs\n"
+        "  tests: 1 -> 1\n"
+    )
+
+
+def test_js_expectations_collapses_whitespace_and_joins_balanced_lines() -> None:
+    # the line scan directly: one check over three lines, whitespace collapsed, trailing ";" gone
+    from nightshift.review import _js_expectations
+
+    source = "test('spans', () => {\n  expect(\n    normalize(raw)\n  ).toBe(42);\n})\n"
+    assert _js_expectations(source) == {"spans": ["expect( normalize(raw) ).toBe(42)"]}
