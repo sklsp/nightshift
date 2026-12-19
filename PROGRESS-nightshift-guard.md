@@ -1,3 +1,3 @@
 - [x] G1. G1 the rules (667 passed in 88.59s)
-- [ ] G2. G2 run.toml and the hook itself
+- [x] G2. G2 run.toml and the hook itself (678 passed in 88.24s)
 - [ ] G3. G3 installing, seeing and trusting it

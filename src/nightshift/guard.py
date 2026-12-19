@@ -91,23 +91,32 @@ def refuse(message: str, original: object) -> dict[str, object]:
     return {"cancel": True, "errorMessage": message, "blocked": message}
 
 
-def decide(payload: dict[str, object], extra: Sequence[tuple[str, str]] = ()) -> dict[str, object]:
-    """Answer one hook payload with {"cancel": False} to go on, or the refusal that names the reason. Extra rules are
-    more (pattern, reason) pairs from the run config, tried after the built in ones."""
+def offending(payload: dict[str, object], extra: Sequence[tuple[str, str]] = ()) -> tuple[str, str] | None:
+    """Return the (command text, reason) of the first rule this command hits, or None when it goes on. The hook uses
+    this for its log line; decide answers with it."""
     tool = _mapping(payload.get("preToolUse"))
     call = _mapping(payload.get("tool_call"))
     name = str(tool.get("toolName") or call.get("name") or "")
     if "command" not in name.lower():  # only commands; writing a file that mentions such a command is fine
-        return {"cancel": False}
+        return None
     for text in texts([tool.get("parameters"), call.get("input")]):
         why = verdict(text) or _verdict_extra(text, extra)
         if why:
-            return refuse(
-                "BLOCKED by the nightshift guard, nothing was executed: this "
-                + why
-                + ". Other programs on this PC are not yours. End only a process you started yourself, by its number: "
-                "Stop-Process -Id <number>. If you cannot go on without this, write that in the progress file "
-                "and go to the next item.",
-                call.get("input"),
-            )
-    return {"cancel": False}
+            return text, why
+    return None
+
+
+def decide(payload: dict[str, object], extra: Sequence[tuple[str, str]] = ()) -> dict[str, object]:
+    """Answer one hook payload with {"cancel": False} to go on, or the refusal that names the reason. Extra rules are
+    more (pattern, reason) pairs from the run config, tried after the built in ones."""
+    hit = offending(payload, extra=extra)
+    if hit is None:
+        return {"cancel": False}
+    return refuse(
+        "BLOCKED by the nightshift guard, nothing was executed: this "
+        + hit[1]
+        + ". Other programs on this PC are not yours. End only a process you started yourself, by its number: "
+        "Stop-Process -Id <number>. If you cannot go on without this, write that in the progress file "
+        "and go to the next item.",
+        _mapping(payload.get("tool_call")).get("input"),
+    )

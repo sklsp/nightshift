@@ -10,6 +10,7 @@ import sys
 import time
 import tomllib
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -20,6 +21,7 @@ from nightshift.config import ConfigError, RunConfig, load_config
 from nightshift.finish import run_finish
 from nightshift.gate import clean, file, last_gate_line, start, state, wait
 from nightshift.git import run_git
+from nightshift.guard import decide, offending
 from nightshift.history import history_lines
 from nightshift.items import Item, ItemsError, load_items
 from nightshift.progress import Progress, read_progress
@@ -71,6 +73,7 @@ test = ["pytest"]        # test command run from the repo root; no -q here, see 
 # status_retry_polls = 10     # unreadable status polls in a row before a session counts as ended
 # launch_backoff_seconds = 60  # wait before relaunching a failed start; doubles, at most 900
 # max_launch_failures = 6     # failed starts in a row before giving up with exit code 2
+# block = []                  # extra guard-hook rules, each [pattern, reason], both non-empty strings
 # idle_minutes = 60           # no commit and no file change this long means stuck
 # idle_ignore = ["*.lcov", "*.coverage", ".coverage*", ".tmp_*", "*.tmp", "*.log"]
 #               # untracked files matching these globs do not reset the idle clock; [] ignores nothing
@@ -201,6 +204,11 @@ def build_parser() -> argparse.ArgumentParser:
     gate_clean = gate_sub.add_parser("clean", help="delete <run dir>/.gate/ and print what it removed")
     gate_clean.add_argument("run_dir", type=Path, help="path of an existing run directory")
 
+    hook_parser = subparsers.add_parser(
+        "guard-hook", help="answer one Cline hook payload from stdin with the guard verdict"
+    )
+    hook_parser.add_argument("run_dir", type=Path, help="path of an existing run directory")
+
     return parser
 
 
@@ -249,6 +257,8 @@ def main(argv: list[str] | None = None) -> int:
         return _finish(args.run_dir)
     if args.command == "gate":
         return _gate(args)
+    if args.command == "guard-hook":
+        return _guard_hook(args.run_dir)
     parser.print_help()
     return 2
 
@@ -1009,3 +1019,53 @@ def _unblock(run_dir: Path, item: str) -> int:
         return 1
     print(line)
     return 0
+
+
+def _guard_hook(run_dir: Path) -> int:
+    """Answer one Cline hook payload from stdin with decide(...), printed as one JSON line; always exit 0.
+
+    The host reads the exit code, so any other answer here would fail every command it guards. A run.toml that cannot
+    be read costs only the extra rules, and a payload that is not a JSON object gets {"cancel": false} with one line on
+    stderr instead of silently going through."""
+    extra: list[tuple[str, str]] = []
+    try:
+        config = load_config(run_dir)
+        extra = [(pattern, reason) for pattern, reason in config.block]
+    except ConfigError as error:
+        print(f"guard-hook: {error}", file=sys.stderr)
+
+    raw = sys.stdin.read()
+    try:
+        parsed = json.loads(raw) if raw.strip() else None
+    except ValueError:
+        parsed = None
+    payload = {str(key): value for key, value in parsed.items()} if isinstance(parsed, dict) else None
+    if payload is None:
+        print(json.dumps({"cancel": False}))
+        print("guard-hook: the payload is not a JSON object, nothing was decided", file=sys.stderr)
+        return 0
+
+    answer = decide(payload, extra=extra)
+    hit = offending(payload, extra=extra)
+    if hit is not None:
+        _log_blocked(run_dir, command_text=hit[0], why=hit[1])
+    print(json.dumps(answer))
+    return 0
+
+
+def _log_blocked(run_dir: Path, command_text: str, why: str) -> None:
+    """Append one blocked call to .gate/blocked.jsonl; a log that cannot be written never changes the answer."""
+    entry = json.dumps(
+        {
+            "t": datetime.now().isoformat(timespec="seconds"),
+            "why": why,
+            "command": command_text[:2000],
+        }
+    )
+    try:
+        gate_dir = run_dir / ".gate"
+        gate_dir.mkdir(exist_ok=True)
+        with (gate_dir / "blocked.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write(entry + "\n")
+    except OSError:
+        pass  # the answer is already printed; losing a log line must not become another failure here

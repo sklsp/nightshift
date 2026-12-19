@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -1788,3 +1789,117 @@ def test_commit_dicts_strips_a_leading_byte_order_mark(tmp_path: Path) -> None:
     assert commits is not None and len(commits) == 1
     # the mark comes off once when the subject is read; what remains is the plain text behind it
     assert commits[0]["subject"] == "bom note"
+
+
+def _run_guard_hook(
+    run_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    payload: str,
+    capsys: pytest.CaptureFixture[str],
+) -> tuple[int, str, str]:
+    """Feed one hook payload on stdin to main and return the exit code with stdout and stderr."""
+    monkeypatch.setattr(sys, "stdin", io.StringIO(payload))
+    code = main(["guard-hook", str(run_dir)])
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+def _hook_payload(command: str) -> str:
+    """One execute_command hook payload as JSON text, the shape Cline sends on stdin."""
+    return json.dumps({"tool_call": {"name": "execute_command", "input": {"commands": [command]}}})
+
+
+def test_guard_hook_blocks_a_forbidden_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_dir = _make_run(tmp_path, repo)
+
+    code, out, _err = _run_guard_hook(run_dir, monkeypatch, _hook_payload("git push origin main"), capsys)
+
+    assert code == 0
+    answer = json.loads(out.strip())
+    assert "git push is not for the agent" in str(answer["blocked"])
+
+
+def test_guard_hook_lets_a_plain_command_go_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_dir = _make_run(tmp_path, repo)
+
+    code, out, _err = _run_guard_hook(run_dir, monkeypatch, _hook_payload("echo hello"), capsys)
+
+    assert code == 0
+    assert out.strip() == '{"cancel": false}'
+    assert not (run_dir / ".gate" / "blocked.jsonl").exists()
+
+
+def test_guard_hook_applies_a_pattern_from_agent_block(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_dir = _make_run(tmp_path, repo)
+    (run_dir / "run.toml").write_text(
+        (run_dir / "run.toml").read_text(encoding="utf-8")
+        + "\n[agent]\nblock = [['\\bsecretword\\b', 'the word is not for the agent']]\n",
+        encoding="utf-8",
+    )
+
+    code, out, _err = _run_guard_hook(run_dir, monkeypatch, _hook_payload("echo secretword"), capsys)
+
+    assert code == 0
+    answer = json.loads(out.strip())
+    assert "the word is not for the agent" in str(answer["blocked"])
+
+
+def test_guard_hook_broken_payload_prints_cancel_false_and_one_stderr_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_dir = _make_run(tmp_path, repo)
+
+    code, out, err = _run_guard_hook(run_dir, monkeypatch, "not json at all", capsys)
+
+    assert code == 0
+    assert out.strip() == '{"cancel": false}'
+    lines = [line for line in err.splitlines() if line.strip()]
+    assert len(lines) == 1
+
+
+def test_guard_hook_still_blocks_when_run_toml_is_broken(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_dir = _make_run(tmp_path, repo)
+    (run_dir / "run.toml").write_text("[run\nname broken", encoding="utf-8")
+
+    code, out, _err = _run_guard_hook(run_dir, monkeypatch, _hook_payload("git push origin main"), capsys)
+
+    assert code == 0
+    answer = json.loads(out.strip())
+    assert "git push is not for the agent" in str(answer["blocked"])
+
+
+def test_guard_hook_log_file_cuts_the_command_at_2000_characters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_dir = _make_run(tmp_path, repo)
+
+    _run_guard_hook(run_dir, monkeypatch, _hook_payload("git push"), capsys)
+    long_command = "git push " + "x" * 3000
+    _run_guard_hook(run_dir, monkeypatch, _hook_payload(long_command), capsys)
+
+    lines = (run_dir / ".gate" / "blocked.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    entries = [json.loads(line) for line in lines]
+    assert all(set(entry) == {"t", "why", "command"} for entry in entries)
+    datetime.fromisoformat(str(entries[0]["t"]))
+    assert entries[1]["command"] == long_command[:2000]
