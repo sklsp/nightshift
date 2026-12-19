@@ -3035,3 +3035,40 @@ def test_stop_watch_ignores_scratch_files(tmp_path: Path, monkeypatch: pytest.Mo
 
     assert "item T1 blocked by the supervisor after 1 minutes" in logs
     assert not any("after the stop" in line for line in logs)
+
+
+def test_the_hold_file_also_stops_the_extra_commit_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every item is ticked with work left uncommitted, and another program claims the machine: no extra session."""
+    config, run_dir = _git_dirty_repo(tmp_path)
+    config, hold = _hold_setup(tmp_path, config)
+    (config.repo / "one.txt").write_text("changed", encoding="utf-8")
+    clock = Clock()
+    polls = itertools.count(1)
+    launches: list[str] = []
+
+    def fake_is_running(cfg: RunConfig, quiet: bool = False) -> bool:
+        poll = next(polls)
+        if poll == 3:
+            (cfg.repo / "PROGRESS-sup.md").write_text(_TICKED, encoding="utf-8")
+        if poll == 4:
+            hold.write_text("claimed by another program\n", encoding="utf-8")  # the session has just ended
+        return poll in (2, 3)
+
+    def fake_launch(cfg: RunConfig, message: str, run_dir: Path | None = None) -> int:
+        launches.append(message)
+        return 0
+
+    monkeypatch.setattr(agent_module, "is_running", fake_is_running)
+    monkeypatch.setattr(agent_module, "launch", fake_launch)
+
+    logs: list[str] = []
+    code = supervise(config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append)
+
+    assert code == 3
+    assert launches == [_expected_message(run_dir)]
+    assert logs[-3:] == [
+        "every item is ticked but the repo has uncommitted changes: one.txt",
+        f"hold file present: {hold}",
+        "supervisor stops: on hold, run supervise again when the file is gone",
+    ]
+    assert (config.repo / "one.txt").read_text(encoding="utf-8") == "changed"
