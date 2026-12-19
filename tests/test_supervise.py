@@ -2850,3 +2850,22 @@ def test_a_fatal_exit_also_checks_that_the_stop_worked(tmp_path: Path, monkeypat
         "stopped the agent session None before exiting",
         "supervisor stops: agent cannot be launched after 1 tries",
     ]
+
+
+def test_stop_watch_ignores_scratch_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A log file that appears after the stop is scratch output, not an agent that still works."""
+    config, run_dir = _setup(tmp_path, _UNTICKED, max_sessions=1, item_minutes=1, stop=["fake-stop"])
+    clock = Clock()
+    polls = itertools.count(1)
+    monkeypatch.setattr(agent_module, "is_running", lambda cfg, quiet=False: next(polls) <= 4)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
+    monkeypatch.setattr(agent_module, "stop", lambda cfg: None)
+
+    logs: list[str] = []
+    supervise(
+        config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append, git_dir=no_git_dir,
+        fingerprint=lambda repo: "HEAD\n?? run.log\n" if clock.t > 100 else "HEAD\n",
+    )
+
+    assert "item T1 blocked by the supervisor after 1 minutes" in logs
+    assert not any("after the stop" in line for line in logs)
