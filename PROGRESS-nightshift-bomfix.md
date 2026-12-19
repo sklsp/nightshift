@@ -1,2 +1,0 @@
-- [x] B1. B1 the CLI never crashes on a character the console cannot show (549 passed in 71.66s)
-- [x] B2. B2 a byte-order mark never hides an item commit (555 passed in 73.77s)
