@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -442,7 +443,7 @@ def test_version_flag_prints_version_and_exits_zero(capsys: pytest.CaptureFixtur
     with pytest.raises(SystemExit) as excinfo:
         main(["--version"])
     assert excinfo.value.code == 0
-    assert "nightshift 0.36.0" in capsys.readouterr().out
+    assert "nightshift 0.37.0" in capsys.readouterr().out
 
 
 def test_gate_start_and_wait_via_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -1788,3 +1789,191 @@ def test_commit_dicts_strips_a_leading_byte_order_mark(tmp_path: Path) -> None:
     assert commits is not None and len(commits) == 1
     # the mark comes off once when the subject is read; what remains is the plain text behind it
     assert commits[0]["subject"] == "bom note"
+
+
+def _run_guard_hook(
+    run_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    payload: str,
+    capsys: pytest.CaptureFixture[str],
+) -> tuple[int, str, str]:
+    """Feed one hook payload on stdin to main and return the exit code with stdout and stderr."""
+    monkeypatch.setattr(sys, "stdin", io.StringIO(payload))
+    code = main(["guard-hook", str(run_dir)])
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+def _hook_payload(command: str) -> str:
+    """One execute_command hook payload as JSON text, the shape Cline sends on stdin."""
+    return json.dumps({"tool_call": {"name": "execute_command", "input": {"commands": [command]}}})
+
+
+def test_guard_hook_blocks_a_forbidden_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_dir = _make_run(tmp_path, repo)
+
+    code, out, _err = _run_guard_hook(run_dir, monkeypatch, _hook_payload("git push origin main"), capsys)
+
+    assert code == 0
+    answer = json.loads(out.strip())
+    assert "git push is not for the agent" in str(answer["blocked"])
+
+
+def test_guard_hook_lets_a_plain_command_go_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_dir = _make_run(tmp_path, repo)
+
+    code, out, _err = _run_guard_hook(run_dir, monkeypatch, _hook_payload("echo hello"), capsys)
+
+    assert code == 0
+    assert out.strip() == '{"cancel": false}'
+    assert not (run_dir / ".gate" / "blocked.jsonl").exists()
+
+
+def test_guard_hook_applies_a_pattern_from_agent_block(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_dir = _make_run(tmp_path, repo)
+    (run_dir / "run.toml").write_text(
+        (run_dir / "run.toml").read_text(encoding="utf-8")
+        + "\n[agent]\nblock = [['\\bsecretword\\b', 'the word is not for the agent']]\n",
+        encoding="utf-8",
+    )
+
+    code, out, _err = _run_guard_hook(run_dir, monkeypatch, _hook_payload("echo secretword"), capsys)
+
+    assert code == 0
+    answer = json.loads(out.strip())
+    assert "the word is not for the agent" in str(answer["blocked"])
+
+
+def test_guard_hook_broken_payload_is_a_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_dir = _make_run(tmp_path, repo)
+
+    for payload in ("not json at all", "", "[1, 2]"):
+        code, out, _err = _run_guard_hook(run_dir, monkeypatch, payload, capsys)
+
+        assert code == 0
+        answer = json.loads(out)
+        assert answer["cancel"] is True
+        assert answer["errorMessage"].startswith("the nightshift guard could not judge this command: ")
+
+
+def test_guard_hook_still_blocks_when_run_toml_is_broken(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_dir = _make_run(tmp_path, repo)
+    (run_dir / "run.toml").write_text("[run\nname broken", encoding="utf-8")
+
+    code, out, _err = _run_guard_hook(run_dir, monkeypatch, _hook_payload("git push origin main"), capsys)
+
+    assert code == 0
+    answer = json.loads(out.strip())
+    assert "git push is not for the agent" in str(answer["blocked"])
+
+
+def test_guard_hook_log_file_cuts_the_command_at_2000_characters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_dir = _make_run(tmp_path, repo)
+
+    _run_guard_hook(run_dir, monkeypatch, _hook_payload("git push"), capsys)
+    long_command = "git push " + "x" * 3000
+    _run_guard_hook(run_dir, monkeypatch, _hook_payload(long_command), capsys)
+
+    lines = (run_dir / ".gate" / "blocked.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    entries = [json.loads(line) for line in lines]
+    assert all(set(entry) == {"t", "why", "command"} for entry in entries)
+    datetime.fromisoformat(str(entries[0]["t"]))
+    assert entries[1]["command"] == long_command[:2000]
+
+
+# --- guard install/remove from the command line, and what doctor and status say about it ---
+
+
+def test_guard_install_prints_the_hook_path_and_remove_deletes_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "repo"
+    run_dir = _make_run(tmp_path, repo)
+    hook = repo / ".cline" / "hooks" / "PreToolUse.py"
+
+    assert main(["guard", str(run_dir)]) == 0
+    out = capsys.readouterr().out.strip()
+    assert Path(out.splitlines()[-1]) == hook and hook.is_file()
+
+    assert main(["guard", str(run_dir), "--remove"]) == 0
+    assert not hook.exists()
+
+    assert main(["guard", str(run_dir), "--remove"]) == 0  # removing twice is quiet, not an error
+    assert "no guard hook at" in capsys.readouterr().out
+
+
+def test_guard_refuses_a_hook_file_that_is_not_ours(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    repo = tmp_path / "repo"
+    hook = repo / ".cline" / "hooks" / "PreToolUse.py"
+    hook.parent.mkdir(parents=True)
+    hook.write_text("# hand written\n", encoding="utf-8")
+    run_dir = _make_run(tmp_path, repo)
+
+    assert main(["guard", str(run_dir)]) == 1
+    assert "not from nightshift" in capsys.readouterr().err
+    assert hook.read_text(encoding="utf-8") == "# hand written\n"
+
+
+def test_guard_with_a_missing_run_dir_exits_one(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["guard", str(tmp_path / "nope")]) == 1
+
+
+def test_doctor_notes_the_guard_hook(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init")
+    run_dir = _make_doctor_run(tmp_path, repo, branch=None)
+
+    assert main(["doctor", str(run_dir)]) == 0
+    out = capsys.readouterr().out
+    assert "note guard: not installed" in out  # the note names how to fix it without failing the run
+
+    assert main(["guard", str(run_dir)]) == 0
+    capsys.readouterr()
+    assert main(["doctor", str(run_dir)]) == 0
+    hook = repo / ".cline" / "hooks" / "PreToolUse.py"
+    assert f"ok   guard: {hook}" in capsys.readouterr().out
+
+
+def test_status_prints_the_blocked_count_only_when_there_is_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "repo"
+    run_dir = _make_run(tmp_path, repo)
+
+    assert main(["status", str(run_dir)]) == 0
+    assert "blocked commands:" not in capsys.readouterr().out  # a quiet log is not news
+
+    gate = run_dir / ".gate"
+    gate.mkdir()
+    (gate / "blocked.jsonl").write_text('{"command": "git push"}\n', encoding="utf-8")
+
+    assert main(["status", str(run_dir)]) == 0
+    assert "blocked commands: 1" in capsys.readouterr().out

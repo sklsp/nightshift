@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## [0.37.0] - 2026-12-19
+
+- guard rules: new src/nightshift/guard.py judges a shell command before it runs (`verdict`, `decide`): ending programs by name or in bulk, stopping the PC or a service, git push, work throwing commands (reset --hard, clean -f, stash drop), gh pr create/merge/delete, online deploys and disk wiping are blocked with their reason; stopping by pid stays allowed. Standard library only, so it starts fast as every command passes through it
+- guard-hook: new `nightshift guard-hook <run dir>` reads one JSON payload from stdin and prints one line of decision JSON; new key agent.block in run.toml adds a run's own [pattern, reason] rules on top; every block is appended to `<run dir>/.gate/blocked.jsonl`, and a broken payload or unreadable run.toml never lets everything through silently
+- installing: `nightshift guard <run dir>` writes `<repo>/.cline/hooks/PreToolUse.py` (marker line, sys.executable, cancel when it cannot start) and keeps `.cline/hooks/` out of git via the repo's info/exclude; --remove deletes only nightshift's own file; supervise re-points an installed hook at its run ("guard: now for this run"); doctor prints "ok guard:" or a note naming the command, and status and review print "blocked commands: <n>" when the log has any
+- docs and version: README.md gains a "Command guard" section, docs/ARCHITECTURE.md and docs/LESSONS.md name `nightshift guard <run dir>`, and the version is 0.37.0
+
 ## [0.36.0] - 2026-12-19
 
 - hold file: new setting run.hold names a file another program creates while it needs the machine; supervise does not launch while it exists, stops a running session when it appears, and ends with exit code 3 so the run can be picked up later; doctor and status show it

@@ -60,6 +60,8 @@ def test_doctor_healthy_run_is_all_ok(tmp_path: Path, capsys: pytest.CaptureFixt
         "ok: repo",
         "ok: test command",
         "ok: timing",
+        # The guard note is the last line of every doctor run; it names how to install a hook.
+        f"note guard: not installed; the agent can end any program on this computer (nightshift guard {run_dir})",
     ]
 
 
@@ -69,7 +71,8 @@ def test_doctor_hold_line(tmp_path: Path, capsys: pytest.CaptureFixture[str]) ->
 
     main(["doctor", str(run_dir)])  # no hold configured: no line at all
     lines = capsys.readouterr().out.splitlines()
-    assert not any("hold" in line for line in lines)
+    # The guard note is skipped here because the run path it names can itself contain "hold" (a test named this way).
+    assert not any("hold" in line for line in lines if not line.startswith("note guard:"))
 
     hold = tmp_path / "hold"
     _rewrite_toml(run_dir, "\n[check]\n", f'\nhold = "{hold.as_posix()}"\n\n[check]\n')
@@ -107,6 +110,8 @@ def test_doctor_full_config_names_every_check(tmp_path: Path, capsys: pytest.Cap
         "ok: agent launch",
         "ok: agent status",
         "ok: timing",
+        # The guard note is the last line of every doctor run; it names how to install a hook.
+        f"note guard: not installed; the agent can end any program on this computer (nightshift guard {run_dir})",
     ]
 
 
@@ -135,6 +140,8 @@ def test_doctor_broken_items_md_reports_named_problem(tmp_path: Path, capsys: py
         "ok: repo",
         "ok: test command",
         "ok: timing",
+        # The guard note is the last line of every doctor run; it names how to install a hook.
+        f"note guard: not installed; the agent can end any program on this computer (nightshift guard {run_dir})",
     ]
 
 
@@ -213,6 +220,8 @@ def test_doctor_templates_ok(tmp_path: Path, capsys: pytest.CaptureFixture[str])
         "ok: repo",
         "ok: test command",
         "ok: timing",
+        # The guard note is the last line of every doctor run; it names how to install a hook.
+        f"note guard: not installed; the agent can end any program on this computer (nightshift guard {run_dir})",
     ]
 
 
@@ -285,6 +294,8 @@ def test_doctor_stop_session_ok_line_names_the_session(tmp_path: Path, capsys: p
         "note stop_fallback: not set; if agent.stop only removes the session from a list, "
         "the agent can keep writing",
         "ok: timing",
+        # The guard note is the last line of every doctor run; it names how to install a hook.
+        f"note guard: not installed; the agent can end any program on this computer (nightshift guard {run_dir})",
     ]
 
 
@@ -308,6 +319,8 @@ def test_doctor_stop_session_warns_when_nothing_matches(tmp_path: Path, capsys: 
         "note stop_fallback: not set; if agent.stop only removes the session from a list, "
         "the agent can keep writing",
         "ok: timing",
+        # The guard note is the last line of every doctor run; it names how to install a hook.
+        f"note guard: not installed; the agent can end any program on this computer (nightshift guard {run_dir})",
     ]
 
 
@@ -329,6 +342,8 @@ def test_doctor_stop_without_session_prints_no_line(tmp_path: Path, capsys: pyte
         "note stop_fallback: not set; if agent.stop only removes the session from a list, "
         "the agent can keep writing",
         "ok: timing",
+        # The guard note is the last line of every doctor run; it names how to install a hook.
+        f"note guard: not installed; the agent can end any program on this computer (nightshift guard {run_dir})",
     ]
 
 
@@ -350,6 +365,8 @@ def test_doctor_stop_without_fallback_notes_it(tmp_path: Path, capsys: pytest.Ca
         "note stop_fallback: not set; if agent.stop only removes the session from a list, "
         "the agent can keep writing",
         "ok: timing",
+        # The guard note is the last line of every doctor run; it names how to install a hook.
+        f"note guard: not installed; the agent can end any program on this computer (nightshift guard {run_dir})",
     ]
 
 
@@ -372,6 +389,8 @@ def test_doctor_stop_with_fallback_prints_the_ok_line(tmp_path: Path, capsys: py
         "ok: agent status",
         "ok   stop_fallback: fake-unload --all",
         "ok: timing",
+        # The guard note is the last line of every doctor run; it names how to install a hook.
+        f"note guard: not installed; the agent can end any program on this computer (nightshift guard {run_dir})",
     ]
 
 

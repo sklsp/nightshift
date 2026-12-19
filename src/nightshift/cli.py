@@ -10,6 +10,7 @@ import sys
 import time
 import tomllib
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -20,6 +21,7 @@ from nightshift.config import ConfigError, RunConfig, load_config
 from nightshift.finish import run_finish
 from nightshift.gate import clean, file, last_gate_line, start, state, wait
 from nightshift.git import run_git
+from nightshift.guard import GuardError, blocked_count, decide, hook_path, install, installed_hook, offending, uninstall
 from nightshift.history import history_lines
 from nightshift.items import Item, ItemsError, load_items
 from nightshift.progress import Progress, read_progress
@@ -71,6 +73,7 @@ test = ["pytest"]        # test command run from the repo root; no -q here, see 
 # status_retry_polls = 10     # unreadable status polls in a row before a session counts as ended
 # launch_backoff_seconds = 60  # wait before relaunching a failed start; doubles, at most 900
 # max_launch_failures = 6     # failed starts in a row before giving up with exit code 2
+# block = []                  # extra guard-hook rules, each [pattern, reason], both non-empty strings
 # idle_minutes = 60           # no commit and no file change this long means stuck
 # idle_ignore = ["*.lcov", "*.coverage", ".coverage*", ".tmp_*", "*.tmp", "*.log"]
 #               # untracked files matching these globs do not reset the idle clock; [] ignores nothing
@@ -201,6 +204,17 @@ def build_parser() -> argparse.ArgumentParser:
     gate_clean = gate_sub.add_parser("clean", help="delete <run dir>/.gate/ and print what it removed")
     gate_clean.add_argument("run_dir", type=Path, help="path of an existing run directory")
 
+    hook_parser = subparsers.add_parser(
+        "guard-hook", help="answer one Cline hook payload from stdin with the guard verdict"
+    )
+    hook_parser.add_argument("run_dir", type=Path, help="path of an existing run directory")
+
+    guard_parser = subparsers.add_parser(
+        "guard", help="install or remove this repo's command guard hook for one run"
+    )
+    guard_parser.add_argument("run_dir", type=Path, help="path of an existing run directory")
+    guard_parser.add_argument("--remove", action="store_true", help="delete the installed hook file instead")
+
     return parser
 
 
@@ -249,6 +263,10 @@ def main(argv: list[str] | None = None) -> int:
         return _finish(args.run_dir)
     if args.command == "gate":
         return _gate(args)
+    if args.command == "guard-hook":
+        return _guard_hook(args.run_dir)
+    if args.command == "guard":
+        return _guard(args.run_dir, remove=args.remove)
     parser.print_help()
     return 2
 
@@ -587,6 +605,15 @@ def _doctor(run_dir: Path) -> int:
         else:
             print(f"ok   hold: {config.hold} (not present)")
 
+    # The guard note never changes the exit code either: an uninstalled hook is a choice, not a problem. It names the
+    # command that installs one so the answer sits next to the question.
+    installed = installed_hook(config.repo)
+    if installed is not None:
+        print(f"ok   guard: {installed}")
+    else:
+        print("note guard: not installed; the agent can end any program on this computer "
+              f"(nightshift guard {run_dir})")
+
     return 0 if problems == 0 else 1
 
 
@@ -864,6 +891,12 @@ def _status(run_dir: Path, as_json: bool = False) -> int:
 
     print(last_gate_line(run_dir))
     print(_status_supervisor_line(config, run_dir))
+
+    # The blocked count speaks for itself; a quiet log is not news and stays silent.
+    blocked = blocked_count(run_dir)
+    if blocked:
+        print(f"blocked commands: {blocked}")
+
     if config.hold is not None and config.hold.exists():
         print(f"on hold: {config.hold}")
     note = _last_untracked_note(run_dir)
@@ -1008,4 +1041,79 @@ def _unblock(run_dir: Path, item: str) -> int:
         print(f"item {config.prefix}{number} is not marked BLOCKED", file=sys.stderr)
         return 1
     print(line)
+    return 0
+
+
+def _guard_hook(run_dir: Path) -> int:
+    """Answer one Cline hook payload from stdin with decide(...), printed as one JSON line; always exit 0.
+
+    A run.toml that cannot be read costs only the extra rules. Everything else that goes wrong is a refusal: Cline runs
+    the command when a hook crashes, so a payload that is no JSON object, or any unexpected error, must answer cancel.
+    The payload is UTF-8 whatever the code page of the console is."""
+    try:
+        extra: list[tuple[str, str]] = []
+        try:
+            extra = [(pattern, reason) for pattern, reason in load_config(run_dir).block]
+        except ConfigError as error:
+            print(f"guard-hook: {error}", file=sys.stderr)
+        buffer = getattr(sys.stdin, "buffer", None)
+        raw = buffer.read().decode("utf-8", "replace") if buffer is not None else sys.stdin.read()
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            raise ValueError("the payload is not a JSON object")
+        payload = {str(key): value for key, value in parsed.items()}
+        answer = decide(payload, extra=extra)
+        hit = offending(payload, extra=extra)
+        if hit is not None:
+            _log_blocked(run_dir, command_text=hit[0], why=hit[1])
+    except Exception as error:
+        answer = {"cancel": True, "errorMessage": f"the nightshift guard could not judge this command: {error}"}
+    print(json.dumps(answer))
+    return 0
+
+
+def _log_blocked(run_dir: Path, command_text: str, why: str) -> None:
+    """Append one blocked call to .gate/blocked.jsonl; a log that cannot be written never changes the answer."""
+    entry = json.dumps(
+        {
+            "t": datetime.now().isoformat(timespec="seconds"),
+            "why": why,
+            "command": command_text[:2000],
+        }
+    )
+    try:
+        gate_dir = run_dir / ".gate"
+        gate_dir.mkdir(exist_ok=True)
+        with (gate_dir / "blocked.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write(entry + "\n")
+    except OSError:
+        pass  # the answer is already printed; losing a log line must not become another failure here
+
+
+def _guard(run_dir: Path, remove: bool) -> int:
+    """Install this repo's command guard hook and print its path, or with --remove delete the file it wrote.
+
+    The run dir supplies the repo to act on; install points Cline's PreToolUse.py at this run so every agent command in
+    that repo is judged by these rules."""
+    try:
+        config = load_config(run_dir)
+    except ConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    repo = config.repo
+    try:
+        if remove:
+            path = hook_path(repo)
+            removed = uninstall(repo)
+        else:
+            path = install(repo, run_dir.resolve())
+            removed = True
+    except GuardError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if not removed:
+        # --remove found nothing to delete; an absent hook is the normal state of a repo that never had one.
+        print(f"no guard hook at {path}")
+        return 0
+    print(path)
     return 0

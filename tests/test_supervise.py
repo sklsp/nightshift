@@ -14,6 +14,7 @@ import pytest
 
 import nightshift.agent as agent_module
 import nightshift.git as git_module
+import nightshift.guard as guard_module
 import nightshift.supervise as supervise_module
 from nightshift.cli import main
 from nightshift.config import DEFAULT_IDLE_IGNORE, RunConfig
@@ -151,6 +152,25 @@ def test_supervise_finishes_when_progress_gets_ticked(tmp_path: Path, monkeypatc
         "session 1 ended: 2/2 done, 0 blocked",
         "supervisor stops: all items done",
     ]
+
+
+def test_supervise_points_an_installed_guard_hook_at_this_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A hook file an earlier run left behind would answer with that run's rules; supervise rewrites it once."""
+    config, run_dir = _setup(tmp_path, _UNTICKED, max_sessions=5)
+    hook = guard_module.install(config.repo, tmp_path / "other")  # a hook naming another run
+
+    _agent_that_ticks_every_item(monkeypatch, config)
+
+    logs: list[str] = []
+    clock = Clock()
+    code = supervise(
+        config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append,
+        fingerprint=no_fingerprint, git_dir=no_git_dir
+    )
+
+    assert code == 0
+    assert logs[0] == "guard: now for this run"
+    assert json.dumps(run_dir.resolve().as_posix()) in hook.read_text(encoding="utf-8")
 
 
 def _scripted_untracked(results: list[set[str] | None]) -> Callable[[Path], set[str] | None]:

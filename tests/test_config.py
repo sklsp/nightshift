@@ -548,3 +548,43 @@ def test_hold_absolute_path_is_kept_as_given(tmp_path: Path) -> None:
     )
     assert load_config(tmp_path).hold == target.resolve()
 
+
+def test_block_defaults_to_empty(tmp_path: Path) -> None:
+    _write(tmp_path, MINIMAL)
+
+    cfg = load_config(tmp_path)
+
+    assert cfg.block == []
+
+
+def test_block_pairs_load_from_file(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        MINIMAL + "\n[agent]\nblock = [['\\bsecretword\\b', 'the word is not for the agent']]\n",
+    )
+
+    cfg = load_config(tmp_path)
+
+    assert cfg.block == [["\\bsecretword\\b", "the word is not for the agent"]]
+
+
+def test_block_pattern_that_does_not_compile_is_rejected(tmp_path: Path) -> None:
+    _write(tmp_path, MINIMAL + "\n[agent]\nblock = [['[', 'oops']]\n")
+
+    with pytest.raises(ConfigError, match=r"invalid value for 'agent\.block':"):
+        load_config(tmp_path)
+
+
+def test_block_pair_with_an_empty_part_is_rejected(tmp_path: Path) -> None:
+    _write(tmp_path, MINIMAL + "\n[agent]\nblock = [['x', '']]\n")
+
+    with pytest.raises(ConfigError, match=r"wrong type for 'agent\.block\[0\]'"):
+        load_config(tmp_path)
+
+
+def test_block_that_is_not_a_list_of_pairs_is_rejected(tmp_path: Path) -> None:
+    _write(tmp_path, MINIMAL + '\n[agent]\nblock = "nope"\n')
+
+    with pytest.raises(ConfigError, match=r"wrong type for 'agent\.block'"):
+        load_config(tmp_path)
+

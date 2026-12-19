@@ -44,7 +44,7 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
-from nightshift import agent, git
+from nightshift import agent, git, guard
 from nightshift.commits import find_commit, run_commits
 from nightshift.config import RunConfig
 from nightshift.items import load_items
@@ -519,6 +519,14 @@ def supervise(
             holder = _lock_holder_pid(lock_path)
             reason = f"lock held by pid {holder}" if holder is not None else "lock held by another supervisor"
             return _stop_supervising(2, reason)
+        # A hook file an earlier run left behind would answer with that run's rules; whenever this repo already carries
+        # a guard entry naming another run, point it at this one so the agent working now is the one being covered. No
+        # hook, or a file that belongs to someone else: nothing changes.
+        try:
+            if guard.retarget(config.repo, run_dir):
+                _log_with_events("guard: now for this run")
+        except guard.GuardError as exc:
+            _log_with_events(f"guard retarget failed: {exc}")
         try:
             # Snapshot for the "left untracked" note, taken once here after the branch and lock checks.
             untracked_start = untracked(config.repo)

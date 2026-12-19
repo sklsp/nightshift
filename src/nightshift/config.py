@@ -56,6 +56,7 @@ class RunConfig:
     launch_backoff_seconds: int = 60
     max_launch_failures: int = 6
     launch_ok_codes: list[int] = field(default_factory=lambda: [0])
+    block: list[list[str]] = field(default_factory=list)  # extra guard-hook rules as [pattern, reason] pairs
 
 
 _SECTIONS = ("run", "check", "agent")
@@ -63,6 +64,7 @@ _SECTIONS = ("run", "check", "agent")
 _RUN_KEYS = {"name", "repo", "branch", "base", "prefix", "command", "templates", "protect", "hold"}
 _CHECK_KEYS = {"lint", "pre", "test", "min_passed", "wait_seconds", "timeout_hint_seconds"}
 _AGENT_KEYS = {
+    "block",
     "launch",
     "status",
     "running_pattern",
@@ -177,6 +179,7 @@ def load_config(run_dir: Path) -> RunConfig:
     if max_launch_failures < 1:
         raise ConfigError("invalid value for 'agent.max_launch_failures': must be at least 1")
     launch_ok_codes = _int_list(agent, "agent", "launch_ok_codes", [0])
+    block = _block_pairs(agent, "agent", "block")
 
     return RunConfig(
         name=name,
@@ -211,6 +214,7 @@ def load_config(run_dir: Path) -> RunConfig:
         launch_backoff_seconds=launch_backoff_seconds,
         max_launch_failures=max_launch_failures,
         launch_ok_codes=launch_ok_codes,
+        block=block,
     )
 
 
@@ -290,6 +294,30 @@ def _str_list_of_lists(table: dict[str, object], where: str, key: str, default: 
         if not isinstance(item, list) or not all(isinstance(part, str) for part in item):
             raise ConfigError(f"wrong type for '{where}.{key}[{index}]': expected a list of str")
     return [list(item) for item in value]
+
+
+def _block_pairs(table: dict[str, object], where: str, key: str) -> list[list[str]]:
+    """Return guard-hook rules as [pattern, reason] pairs; both parts are non-empty and every pattern compiles."""
+    if key not in table:
+        return []
+    value = table[key]
+    if not isinstance(value, list):
+        raise ConfigError(f"wrong type for '{where}.{key}': expected a list of [pattern, reason] pairs")
+    pairs: list[list[str]] = []
+    for index, item in enumerate(value):
+        parts_ok = (
+            isinstance(item, list) and len(item) == 2 and all(isinstance(part, str) and part for part in item)
+        )
+        if not parts_ok:
+            raise ConfigError(
+                f"wrong type for '{where}.{key}[{index}]': expected a [pattern, reason] pair of two non-empty strings"
+            )
+        try:
+            re.compile(item[0], re.I)
+        except re.error as exc:
+            raise ConfigError(f"invalid value for '{where}.{key}': {item[0]}: {exc}") from exc
+        pairs.append([str(item[0]), str(item[1])])
+    return pairs
 
 
 def _required_str(table: dict[str, object], where: str, key: str) -> str:
