@@ -1,0 +1,3 @@
+- [x] W1. W1 a hold file keeps the supervisor from starting (600 passed in 88.35s)
+- [ ] W2. W2 status of a finished run
+- [ ] W3. W3 queue can wait for a run it did not start

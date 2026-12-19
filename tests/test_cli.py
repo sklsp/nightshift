@@ -91,6 +91,44 @@ def test_status_without_progress_file(tmp_path: Path, capsys: pytest.CaptureFixt
     assert lines[-1].startswith("commits:")
 
 
+def test_status_notes_the_hold_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """status prints an on-hold line only while the hold file exists; unset or absent stay silent."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_dir = _make_run(tmp_path, repo)
+    hold = tmp_path / "hold"
+
+    assert main(["status", str(run_dir)]) == 0  # no hold configured: no line at all
+    lines = capsys.readouterr().out.splitlines()
+    assert not any("on hold" in line for line in lines)
+
+    toml_path = run_dir / "run.toml"
+    text = toml_path.read_text(encoding="utf-8")
+    toml_path.write_text(text.replace("[check]", f'hold = "{hold.as_posix()}"\n[check]'), encoding="utf-8")
+
+    assert main(["status", str(run_dir)]) == 0  # hold set but absent: still no line
+    lines = capsys.readouterr().out.splitlines()
+    assert not any("on hold" in line for line in lines)
+
+    hold.write_text("claimed by another program\n", encoding="utf-8")
+    assert main(["status", str(run_dir)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert f"on hold: {hold.resolve()}" in lines
+
+    # --json carries the same fact as the "hold" key: the path while it exists, null when absent.
+    toml_path.write_text(
+        text.replace("[check]", 'hold = ""\n[check]'), encoding="utf-8"
+    )
+    assert main(["status", str(run_dir), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["hold"] is None
+
+    toml_path.write_text(
+        text.replace("[check]", f'hold = "{hold.as_posix()}"\n[check]'), encoding="utf-8"
+    )
+    assert main(["status", str(run_dir), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["hold"] == str(hold.resolve())
+
+
 def test_status_json_with_progress(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     if shutil.which("git") is None:
         pytest.skip("git not on PATH")
@@ -128,6 +166,7 @@ def test_status_json_with_progress(tmp_path: Path, capsys: pytest.CaptureFixture
         "supervisor_running",
         "repo_lock_run",
         "updated",
+        "hold",
     }
     assert payload["name"] == "st"
     assert payload["total"] == 3
@@ -145,6 +184,8 @@ def test_status_json_with_progress(tmp_path: Path, capsys: pytest.CaptureFixture
     # no lock file and no event lines: the supervisor is not running and nothing was updated
     assert payload["supervisor_running"] is False
     assert payload["updated"] is None
+    # run.toml sets no hold: the key is present and null, text mode prints nothing extra
+    assert payload["hold"] is None
 
 
 def test_status_json_fresh_run(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -169,6 +210,7 @@ def test_status_json_fresh_run(tmp_path: Path, capsys: pytest.CaptureFixture[str
         "supervisor_running",
         "repo_lock_run",
         "updated",
+        "hold",
     }
     assert payload["name"] == "st"
     assert payload["total"] == 0
@@ -184,6 +226,8 @@ def test_status_json_fresh_run(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert payload["supervisor_running"] is False
     assert payload["repo_lock_run"] is None
     assert payload["updated"] is None
+    # run.toml sets no hold: the key is present and null
+    assert payload["hold"] is None
 
 
 def _dead_pid() -> int:

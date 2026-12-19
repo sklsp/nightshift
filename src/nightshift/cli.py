@@ -47,6 +47,7 @@ repo = ".."           # path to the repo root, relative to this run dir or absol
 # command = ["nightshift"]  # program the spec tells the agent to run; full path plus -m nightshift when not on PATH
 # templates = ""      # directory of your own start.md / item.md templates, relative to this run dir or absolute
 # protect = []        # path prefixes the agent must never touch, e.g. [".github/", "src/policy.py"]
+# hold = ""           # file another program creates when it needs the machine; supervise exits 3 while it exists
 
 [check]
 test = ["pytest"]        # test command run from the repo root; no -q here, see "Never -q twice" in docs/LESSONS.md
@@ -514,6 +515,13 @@ def _doctor(run_dir: Path) -> int:
     else:
         report("timing", False, "lower check.wait_seconds below check.timeout_hint_seconds")
 
+    # The hold note never changes the exit code either: an absent file is the normal state of a healthy run.
+    if config.hold is not None:
+        if config.hold.exists():
+            print(f"note hold: {config.hold} is present; supervise will not start")
+        else:
+            print(f"ok   hold: {config.hold} (not present)")
+
     return 0 if problems == 0 else 1
 
 
@@ -781,6 +789,8 @@ def _status(run_dir: Path, as_json: bool = False) -> int:
 
     print(last_gate_line(run_dir))
     print(_status_supervisor_line(config, run_dir))
+    if config.hold is not None and config.hold.exists():
+        print(f"on hold: {config.hold}")
     note = _last_untracked_note(run_dir)
     if note is not None:
         print(note[0])
@@ -841,6 +851,8 @@ def _status_payload(run_dir: Path, config: RunConfig, progress: Progress, progre
         "supervisor_running": _running,
         "repo_lock_run": _holder if _holder else None,
         "updated": None if not events else events[-1]["t"],
+        # path of the hold file while it exists; null when run.hold is unset or the file is absent
+        "hold": str(config.hold) if config.hold is not None and config.hold.exists() else None,
     }
 
 
