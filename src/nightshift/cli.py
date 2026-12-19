@@ -21,7 +21,7 @@ from nightshift.config import ConfigError, RunConfig, load_config
 from nightshift.finish import run_finish
 from nightshift.gate import clean, file, last_gate_line, start, state, wait
 from nightshift.git import run_git
-from nightshift.guard import decide, offending
+from nightshift.guard import GuardError, blocked_count, decide, hook_path, install, installed_hook, offending, uninstall
 from nightshift.history import history_lines
 from nightshift.items import Item, ItemsError, load_items
 from nightshift.progress import Progress, read_progress
@@ -209,6 +209,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     hook_parser.add_argument("run_dir", type=Path, help="path of an existing run directory")
 
+    guard_parser = subparsers.add_parser(
+        "guard", help="install or remove this repo's command guard hook for one run"
+    )
+    guard_parser.add_argument("run_dir", type=Path, help="path of an existing run directory")
+    guard_parser.add_argument("--remove", action="store_true", help="delete the installed hook file instead")
+
     return parser
 
 
@@ -259,6 +265,9 @@ def main(argv: list[str] | None = None) -> int:
         return _gate(args)
     if args.command == "guard-hook":
         return _guard_hook(args.run_dir)
+
+    if args.command == "guard":
+        return _guard(args.run_dir, remove=args.remove)
     parser.print_help()
     return 2
 
@@ -597,6 +606,15 @@ def _doctor(run_dir: Path) -> int:
         else:
             print(f"ok   hold: {config.hold} (not present)")
 
+    # The guard note never changes the exit code either: an uninstalled hook is a choice, not a problem. It names the
+    # command that installs one so the answer sits next to the question.
+    installed = installed_hook(config.repo)
+    if installed is not None:
+        print(f"ok   guard: {installed}")
+    else:
+        print("note guard: not installed; the agent can end any program on this computer "
+              f"(nightshift guard {run_dir})")
+
     return 0 if problems == 0 else 1
 
 
@@ -874,6 +892,12 @@ def _status(run_dir: Path, as_json: bool = False) -> int:
 
     print(last_gate_line(run_dir))
     print(_status_supervisor_line(config, run_dir))
+
+    # The blocked count speaks for itself; a quiet log is not news and stays silent.
+    blocked = blocked_count(run_dir)
+    if blocked:
+        print(f"blocked commands: {blocked}")
+
     if config.hold is not None and config.hold.exists():
         print(f"on hold: {config.hold}")
     note = _last_untracked_note(run_dir)
@@ -1069,3 +1093,32 @@ def _log_blocked(run_dir: Path, command_text: str, why: str) -> None:
             handle.write(entry + "\n")
     except OSError:
         pass  # the answer is already printed; losing a log line must not become another failure here
+
+
+def _guard(run_dir: Path, remove: bool) -> int:
+    """Install this repo's command guard hook and print its path, or with --remove delete the file it wrote.
+
+    The run dir supplies the repo to act on; install points Cline's PreToolUse.py at this run so every agent command in
+    that repo is judged by these rules."""
+    try:
+        config = load_config(run_dir)
+    except ConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    repo = config.repo
+    try:
+        if remove:
+            path = hook_path(repo)
+            removed = uninstall(repo)
+        else:
+            path = install(repo, run_dir.resolve())
+            removed = True
+    except GuardError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if not removed:
+        # --remove found nothing to delete; an absent hook is the normal state of a repo that never had one.
+        print(f"no guard hook at {path}")
+        return 0
+    print(path)
+    return 0

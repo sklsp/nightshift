@@ -6,7 +6,9 @@ Standard library only and nothing from nightshift: this runs before every comman
 
 import json
 import re
+import subprocess
 from collections.abc import Iterator, Sequence
+from pathlib import Path
 
 # git, its own options, then the subcommand: a message may say push
 GIT = r"(?:^|[;&|({\n])\s*git(?:\.exe)?(?:\s+(?:-[Cc]\s+(?:\"[^\"]*\"|\S+)|--\S+))*\s+"
@@ -120,3 +122,155 @@ def decide(payload: dict[str, object], extra: Sequence[tuple[str, str]] = ()) ->
         "and go to the next item.",
         _mapping(payload.get("tool_call")).get("input"),
     )
+
+
+def blocked_count(run_dir: Path) -> int:
+    """How many blocked agent calls .gate/blocked.jsonl holds; 0 when the log is absent or cannot be read."""
+    path = run_dir / ".gate" / "blocked.jsonl"
+    if not path.is_file():
+        return 0
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return 0
+    return sum(1 for line in lines if line.strip())
+
+
+# --- installing the hook file: what a repo needs for Cline to ask this guard before every command ---
+
+GUARD_MARKER = "nightshift guard"  # sits in the first line of PreToolUse.py; a file without it belongs to someone else
+RUN_DIR_LINE = re.compile(r"^RUN_DIR\s*=\s*(.+?)\s*$", re.M)
+
+
+class GuardError(Exception):
+    """A guard hook file could not be read, written or judged."""
+
+
+def hook_path(repo: Path) -> Path:
+    """The one PreToolUse.py path a repo's command guard lives at."""
+    return repo / ".cline" / "hooks" / "PreToolUse.py"
+
+
+def _hook_text(run_dir: Path) -> str:
+    """The whole text of the PreToolUse.py that answers for run_dir.
+
+    The first line carries GUARD_MARKER so install and remove can tell this file from one someone else wrote. Cline runs
+    the file with its own python, which the hook reaches as sys.executable (absolute by contract), so the child always
+    uses the interpreter that started it; stdin goes through untouched and whatever the child prints is the answer. When
+    the program cannot start at all the hook says so by cancelling: a guard that passes everything through is no
+    guard."""
+    return "\n".join([
+        f"# {GUARD_MARKER}: written by `nightshift guard`; it judges one command payload before Cline runs it.",
+        "import json",
+        "import subprocess",
+        "import sys",
+        "",
+        "# The run whose rules answer here; retarget reads this line back.",
+        f"RUN_DIR = {json.dumps(run_dir.resolve().as_posix())}",
+        "",
+        "try:",
+        '    subprocess.run([sys.executable, "-m", "nightshift", "guard-hook", RUN_DIR])',
+        "except Exception as exc:  # no guard means no commands: refuse instead of passing anything through",
+        '    print(json.dumps({"cancel": True, "errorMessage": f"the nightshift guard cannot start: {exc}"}))',
+        "",
+    ])
+
+
+def _is_ours(path: Path) -> bool:
+    """True when the first line of a hook file carries GUARD_MARKER; an absent or unreadable file is not ours."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return False
+    return bool(lines) and GUARD_MARKER in lines[0]
+
+
+def installed_hook(repo: Path) -> Path | None:
+    """This repo's guard file when one carries the marker; None when there is none or it belongs to someone else."""
+    path = hook_path(repo)
+    return path if _is_ours(path) else None
+
+
+def install(repo: Path, run_dir: Path) -> Path:
+    """Write repo's PreToolUse.py so it answers for run_dir and keep the folder out of git status; returns the path.
+
+    A file that exists without the marker belongs to someone else: GuardError says so and nothing is written."""
+    path = hook_path(repo)
+    if path.is_file() and not _is_ours(path):
+        raise GuardError(f"{path} is not from nightshift; not changed")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(_hook_text(run_dir), encoding="utf-8", newline="\n")
+    except OSError as exc:
+        raise GuardError(f"cannot write {path}: {exc}") from exc
+    _ignore_in_git(repo)
+    return path
+
+
+def uninstall(repo: Path) -> bool:
+    """Delete repo's guard file when it carries the marker; True when one was removed, False when there was none.
+
+    A file without the marker belongs to someone else and stays as it is."""
+    path = hook_path(repo)
+    if not path.is_file():
+        return False
+    if not _is_ours(path):
+        raise GuardError(f"{path} is not from nightshift; not changed")
+    path.unlink()
+    return True
+
+
+def retarget(repo: Path, run_dir: Path) -> bool:
+    """Point an installed guard file at run_dir; True only when it was rewritten for this run.
+
+    No hook means nothing to do and a file without the marker stays as it is."""
+    path = hook_path(repo)
+    if not _is_ours(path):
+        return False
+    named = None
+    try:
+        match = RUN_DIR_LINE.search(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        match = None
+    if match is not None:
+        try:
+            named = Path(json.loads(match.group(1)))
+        except ValueError:
+            named = None
+    same = named is not None and named.as_posix().lower() == run_dir.resolve().as_posix().lower()
+    if same:
+        return False
+    install(repo, run_dir)
+    return True
+
+
+def _ignore_in_git(repo: Path) -> bool:
+    """Add .cline/hooks/ to the repo's info/exclude so Cline's hook folder stays out of git status; True on success.
+
+    The path comes from `git rev-parse --git-path` so a worktree lands in its own git dir; a repo whose git cannot
+    answer simply skips this step, because the hook file itself is what makes the guard work."""
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--git-path", "info/exclude"], cwd=repo, capture_output=True, text=True, check=False
+        )
+    except OSError:  # no git on this machine
+        return False
+    if result.returncode != 0 or not result.stdout.strip():
+        return False
+    exclude = Path(result.stdout.strip())
+    if not exclude.is_absolute():
+        exclude = repo / exclude
+    try:
+        current = exclude.read_text(encoding="utf-8") if exclude.is_file() else ""
+    except (OSError, UnicodeDecodeError):
+        return False
+    if any(line.strip() == ".cline/hooks/" for line in current.splitlines()):
+        return True  # already there; installing again must not add a second copy
+    try:
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        with exclude.open("a", encoding="utf-8") as handle:
+            handle.write("\n" if current and not current.endswith(("\n", "\r")) else "")
+            handle.write(".cline/hooks/\n")
+    except OSError:
+        return False
+    return True

@@ -8,14 +8,19 @@ from pathlib import Path
 from nightshift.commits import changed_files, resolve_base
 from nightshift.config import RunConfig, load_config
 from nightshift.git import commit_log, run_git
+from nightshift.guard import blocked_count
 from nightshift.items import Item, load_items
 
 
 def build_review(run_dir: Path) -> str:
-    """Return the review text of one run: a block per item commit plus warning lines."""
+    """Return the review text of one run: a block per item commit, warning lines and the blocked-call count."""
     config = load_config(run_dir)
     items = load_items(run_dir)
-    return "\n".join(review_lines(config, items)) + "\n"
+    text = "\n".join(review_lines(config, items))
+    blocked = blocked_count(run_dir)
+    if blocked:  # .gate/blocked.jsonl is often absent entirely; only a count above zero earns a line
+        text += f"\nblocked commands: {blocked}"
+    return text + "\n"
 
 
 def review_lines(config: RunConfig, items: list[Item]) -> list[str]:

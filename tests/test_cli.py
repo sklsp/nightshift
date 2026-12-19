@@ -443,7 +443,7 @@ def test_version_flag_prints_version_and_exits_zero(capsys: pytest.CaptureFixtur
     with pytest.raises(SystemExit) as excinfo:
         main(["--version"])
     assert excinfo.value.code == 0
-    assert "nightshift 0.36.0" in capsys.readouterr().out
+    assert "nightshift 0.37.0" in capsys.readouterr().out
 
 
 def test_gate_start_and_wait_via_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -1903,3 +1903,76 @@ def test_guard_hook_log_file_cuts_the_command_at_2000_characters(
     assert all(set(entry) == {"t", "why", "command"} for entry in entries)
     datetime.fromisoformat(str(entries[0]["t"]))
     assert entries[1]["command"] == long_command[:2000]
+
+
+# --- guard install/remove from the command line, and what doctor and status say about it ---
+
+
+def test_guard_install_prints_the_hook_path_and_remove_deletes_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "repo"
+    run_dir = _make_run(tmp_path, repo)
+    hook = repo / ".cline" / "hooks" / "PreToolUse.py"
+
+    assert main(["guard", str(run_dir)]) == 0
+    out = capsys.readouterr().out.strip()
+    assert Path(out.splitlines()[-1]) == hook and hook.is_file()
+
+    assert main(["guard", str(run_dir), "--remove"]) == 0
+    assert not hook.exists()
+
+    assert main(["guard", str(run_dir), "--remove"]) == 0  # removing twice is quiet, not an error
+    assert "no guard hook at" in capsys.readouterr().out
+
+
+def test_guard_refuses_a_hook_file_that_is_not_ours(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    repo = tmp_path / "repo"
+    hook = repo / ".cline" / "hooks" / "PreToolUse.py"
+    hook.parent.mkdir(parents=True)
+    hook.write_text("# hand written\n", encoding="utf-8")
+    run_dir = _make_run(tmp_path, repo)
+
+    assert main(["guard", str(run_dir)]) == 1
+    assert "not from nightshift" in capsys.readouterr().err
+    assert hook.read_text(encoding="utf-8") == "# hand written\n"
+
+
+def test_guard_with_a_missing_run_dir_exits_one(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["guard", str(tmp_path / "nope")]) == 1
+
+
+def test_doctor_notes_the_guard_hook(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init")
+    run_dir = _make_doctor_run(tmp_path, repo, branch=None)
+
+    assert main(["doctor", str(run_dir)]) == 0
+    out = capsys.readouterr().out
+    assert "note guard: not installed" in out  # the note names how to fix it without failing the run
+
+    assert main(["guard", str(run_dir)]) == 0
+    capsys.readouterr()
+    assert main(["doctor", str(run_dir)]) == 0
+    hook = repo / ".cline" / "hooks" / "PreToolUse.py"
+    assert f"ok   guard: {hook}" in capsys.readouterr().out
+
+
+def test_status_prints_the_blocked_count_only_when_there_is_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "repo"
+    run_dir = _make_run(tmp_path, repo)
+
+    assert main(["status", str(run_dir)]) == 0
+    assert "blocked commands:" not in capsys.readouterr().out  # a quiet log is not news
+
+    gate = run_dir / ".gate"
+    gate.mkdir()
+    (gate / "blocked.jsonl").write_text('{"command": "git push"}\n', encoding="utf-8")
+
+    assert main(["status", str(run_dir)]) == 0
+    assert "blocked commands: 1" in capsys.readouterr().out
