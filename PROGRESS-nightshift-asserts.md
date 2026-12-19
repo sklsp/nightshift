@@ -1,0 +1,3 @@
+- [x] J1. J1 python tests: name the tests whose expectations changed (586 passed in 82.05s)
+- [ ] J2. J2 javascript and typescript tests too
+- [ ] J3. J3 the rule for the agent, the docs, the version

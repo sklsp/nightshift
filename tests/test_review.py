@@ -537,3 +537,231 @@ def test_review_gives_no_byte_order_mark_warning_to_a_plain_subject(
     out = capsys.readouterr().out
     assert code == 0
     assert "byte-order mark" not in out
+
+
+def test_review_names_a_test_whose_expectation_changed(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # one assert changed inside a kept test; the reviewer must see which expectation moved
+    repo, run_dir = _run_dir(tmp_path, _ONE_ITEM)
+    _commit(repo, {"tests/test_app.py": "def test_one():\n    assert x == 1\n"}, "root: initial import")
+    _commit(repo, {"tests/test_app.py": "def test_one():\n    assert x == 2\n"}, "Q1: first item")
+
+    code = main(["review", str(run_dir)])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out == (
+        f"Q1 first item ({_short_hash(repo, 'HEAD')})\n"
+        "  files: 1 (+1 -1)  tests/test_app.py\n"
+        "  tests: 1 -> 1\n"
+        "  ! changes what test_one expects in tests/test_app.py (1 check gone)\n"
+    )
+
+
+def test_review_names_a_multiline_list_assert_where_one_element_changed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # a list spread over several lines; changing one element still counts as one gone check
+    old = "def test_list():\n    assert items == [\n        1,\n        2,\n        3,\n    ]\n"
+    new = "def test_list():\n    assert items == [\n        1,\n        9,\n        3,\n    ]\n"
+    repo, run_dir = _run_dir(tmp_path, _ONE_ITEM)
+    _commit(repo, {"tests/test_app.py": old}, "root: initial import")
+    _commit(repo, {"tests/test_app.py": new}, "Q1: first item")
+
+    code = main(["review", str(run_dir)])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out == (
+        f"Q1 first item ({_short_hash(repo, 'HEAD')})\n"
+        "  files: 1 (+1 -1)  tests/test_app.py\n"
+        "  tests: 1 -> 1\n"
+        "  ! changes what test_list expects in tests/test_app.py (1 check gone)\n"
+    )
+
+
+def test_review_names_a_changed_pytest_raises_match(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # a pytest.raises(match=) call is an expectation too; loosening the match must be named
+    old = 'import pytest\n\n\ndef test_raises():\n    with pytest.raises(ValueError, match="bad"):\n        pass\n'
+    new = 'import pytest\n\n\ndef test_raises():\n    with pytest.raises(ValueError, match="worse"):\n        pass\n'
+    repo, run_dir = _run_dir(tmp_path, _ONE_ITEM)
+    _commit(repo, {"tests/test_app.py": old}, "root: initial import")
+    _commit(repo, {"tests/test_app.py": new}, "Q1: first item")
+
+    code = main(["review", str(run_dir)])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out == (
+        f"Q1 first item ({_short_hash(repo, 'HEAD')})\n"
+        "  files: 1 (+1 -1)  tests/test_app.py\n"
+        "  tests: 1 -> 1\n"
+        "  ! changes what test_raises expects in tests/test_app.py (1 check gone)\n"
+    )
+
+
+def test_review_gives_no_warning_when_a_test_only_gains_an_assert(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # adding a check keeps every old expectation; nothing is gone so nothing warns
+    repo, run_dir = _run_dir(tmp_path, _ONE_ITEM)
+    _commit(repo, {"tests/test_app.py": "def test_one():\n    assert x == 1\n"}, "root: initial import")
+    _commit(
+        repo,
+        {"tests/test_app.py": "def test_one():\n    assert x == 1\n    assert y == 2\n"},
+        "Q1: first item",
+    )
+
+    code = main(["review", str(run_dir)])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out == (
+        f"Q1 first item ({_short_hash(repo, 'HEAD')})\n"
+        "  files: 1 (+1 -0)  tests/test_app.py\n"
+        "  tests: 1 -> 1\n"
+    )
+
+
+def test_review_gives_no_warning_when_a_test_is_only_reformatted(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # the same check spread over more lines plus a comment; unparsed text stays equal so no warning
+    old = "def test_one():\n    assert x == 1 and y == 2\n"
+    new = (
+        "def test_one():\n"
+        "    # a comment that changed nothing about the check\n"
+        "    assert (\n"
+        "        x == 1\n"
+        "        and y == 2\n"
+        "    )\n"
+    )
+    repo, run_dir = _run_dir(tmp_path, _ONE_ITEM)
+    _commit(repo, {"tests/test_app.py": old}, "root: initial import")
+    _commit(repo, {"tests/test_app.py": new}, "Q1: first item")
+
+    code = main(["review", str(run_dir)])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out == (
+        f"Q1 first item ({_short_hash(repo, 'HEAD')})\n"
+        "  files: 1 (+5 -1)  tests/test_app.py\n"
+        "  tests: 1 -> 1\n"
+    )
+
+
+def test_review_names_changed_expectations_in_async_and_class_tests(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # async def and methods of a class are tests too; both changes warn, sorted by name
+    old = (
+        "class TestThing:\n"
+        "    def test_method(self):\n"
+        "        assert self.value == 1\n"
+        "\n"
+        "\n"
+        "async def test_async():\n"
+        "    assert await fetch() == 2\n"
+    )
+    new = (
+        "class TestThing:\n"
+        "    def test_method(self):\n"
+        "        assert self.value == 5\n"
+        "\n"
+        "\n"
+        "async def test_async():\n"
+        "    assert await fetch() == 6\n"
+    )
+    repo, run_dir = _run_dir(tmp_path, _ONE_ITEM)
+    _commit(repo, {"tests/test_app.py": old}, "root: initial import")
+    _commit(repo, {"tests/test_app.py": new}, "Q1: first item")
+
+    code = main(["review", str(run_dir)])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out == (
+        f"Q1 first item ({_short_hash(repo, 'HEAD')})\n"
+        "  files: 1 (+2 -2)  tests/test_app.py\n"
+        "  tests: 2 -> 2\n"
+        "  ! changes what test_async expects in tests/test_app.py (1 check gone)\n"
+        "  ! changes what test_method expects in tests/test_app.py (1 check gone)\n"
+    )
+
+
+def test_review_caps_changed_expectation_names_at_five_lines(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # seven kept tests each lose one check; five get their own line and two collapse into one
+    old = "".join(f"def test_{n:02d}():\n    assert x == {n}\n\n\n" for n in range(1, 8))
+    new = "".join(f"def test_{n:02d}():\n    assert x == {n * 10}\n\n\n" for n in range(1, 8))
+    repo, run_dir = _run_dir(tmp_path, _ONE_ITEM)
+    _commit(repo, {"tests/test_app.py": old}, "root: initial import")
+    _commit(repo, {"tests/test_app.py": new}, "Q1: first item")
+
+    code = main(["review", str(run_dir)])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out == (
+        f"Q1 first item ({_short_hash(repo, 'HEAD')})\n"
+        "  files: 1 (+7 -7)  tests/test_app.py\n"
+        "  tests: 7 -> 7\n"
+        "  ! changes what test_01 expects in tests/test_app.py (1 check gone)\n"
+        "  ! changes what test_02 expects in tests/test_app.py (1 check gone)\n"
+        "  ! changes what test_03 expects in tests/test_app.py (1 check gone)\n"
+        "  ! changes what test_04 expects in tests/test_app.py (1 check gone)\n"
+        "  ! changes what test_05 expects in tests/test_app.py (1 check gone)\n"
+        "  ! changes what 2 more tests expect in tests/test_app.py\n"
+    )
+
+
+def test_review_gives_no_warning_for_a_file_that_does_not_parse(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # the new version is broken python; _expectations gives {} so there is no crash and no warning
+    repo, run_dir = _run_dir(tmp_path, _ONE_ITEM)
+    _commit(repo, {"tests/test_app.py": "def test_one():\n    assert x == 1\n"}, "root: initial import")
+    _commit(repo, {"tests/test_app.py": "def test_one(:\n    assert x == 1\n"}, "Q1: first item")
+
+    code = main(["review", str(run_dir)])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out == (
+        f"Q1 first item ({_short_hash(repo, 'HEAD')})\n"
+        "  files: 1 (+1 -1)  tests/test_app.py\n"
+        "  tests: 1 -> 1\n"
+    )
+
+
+def test_review_gives_no_expectation_warning_for_a_new_test_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # a brand new test file has no old version; there is nothing to compare so no warning
+    repo, run_dir = _run_dir(tmp_path, _ONE_ITEM)
+    _commit(repo, {"src/app.py": "x = 1\n"}, "root: initial import")
+    _commit(
+        repo,
+        {"tests/test_app.py": "def test_one():\n    assert x == 1\n"},
+        "Q1: first item",
+    )
+
+    code = main(["review", str(run_dir)])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out == (
+        f"Q1 first item ({_short_hash(repo, 'HEAD')})\n"
+        "  files: 1 (+2 -0)  tests/test_app.py\n"
+        "  tests: 0 -> 1\n"
+    )
+
+
+def test_expectations_merges_duplicate_names_and_rejects_broken_source() -> None:
+    # two functions share a name; their texts go together under that name, and broken source gives {}
+    from nightshift.review import _expectations
+
+    source = "def test_same():\n    assert x == 1\n\n\nclass C:\n    def test_same(self):\n        assert y == 2\n"
+    assert _expectations(source) == {"test_same": ["assert x == 1", "assert y == 2"]}
+    assert _expectations("def (:") == {}

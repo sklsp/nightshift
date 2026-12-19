@@ -1,6 +1,8 @@
 """Print what each item commit of a run changed, with warning lines under each block."""
 
+import ast
 import re
+from collections import Counter
 from pathlib import Path
 
 from nightshift.commits import changed_files, resolve_base
@@ -190,6 +192,79 @@ def _removed_warnings(repo: Path, commit_hash: str, path: str) -> list[str]:
     return warnings
 
 
+def _file_source(repo: Path, revision: str, path: str) -> str | None:
+    """Return the text of one file at one revision; a missing file gives None."""
+    result = run_git(repo, "show", f"{revision}:{path}")
+    if result.returncode != 0:
+        return None
+    return result.stdout
+
+
+def _raises_like(call: ast.Call) -> bool:
+    """True when the called name ends in raises or warns, as in pytest.raises."""
+    name = call.func.id if isinstance(call.func, ast.Name) else getattr(call.func, "attr", "")
+    return name.endswith("raises") or name.endswith("warns")
+
+
+def _expectations(source: str) -> dict[str, list[str]]:
+    """Return the check texts of every test function in python source; {} when it does not parse.
+
+    The key is the name of each 'test...' function (sync or async, also inside classes); the value the
+    ast.unparse text of every assert in it plus every call whose name ends in raises or warns, as in
+    pytest.raises. When two functions share a name their texts go together under that name. A SyntaxError
+    or ValueError gives {} so an unparsable file yields no warnings and no crash.
+    """
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return {}
+    expectations: dict[str, list[str]] = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if not node.name.startswith("test"):
+            continue
+        texts = [
+            ast.unparse(child)
+            for child in ast.walk(node)
+            if isinstance(child, ast.Assert) or (isinstance(child, ast.Call) and _raises_like(child))
+        ]
+        expectations.setdefault(node.name, []).extend(texts)
+    return expectations
+
+
+def _changed_expectation_warnings(repo: Path, commit_hash: str, path: str) -> list[str]:
+    """Return 'changes what <name> expects ...' warnings for checks a test lost between the revisions.
+
+    Only names present in BOTH versions count; a removed or renamed test is already reported by the
+    removes-test warning and is not reported twice here. Counter subtraction, so a text used twice and
+    kept once counts as one gone check: a test that only gains checks gives nothing. A missing file at
+    either revision gives no warnings. At most five names get their own line, the rest collapse into one.
+    """
+    old_source = _file_source(repo, f"{commit_hash}~1", path)
+    new_source = _file_source(repo, commit_hash, path)
+    if old_source is None or new_source is None:
+        return []
+    old = _expectations(old_source)
+    new = _expectations(new_source)
+    counts: dict[str, int] = {}
+    for name in sorted(set(old) & set(new)):
+        gone = Counter(old[name]) - Counter(new[name])
+        total = sum(gone.values())
+        if total > 0:
+            counts[name] = total
+    names = sorted(counts)
+    warnings: list[str] = []
+    for name in names[:5]:
+        gone_count = counts[name]
+        unit = "check" if gone_count == 1 else "checks"
+        warnings.append(f"changes what {name} expects in {path} ({gone_count} {unit} gone)")
+    extra = len(names) - 5
+    if extra > 0:
+        warnings.append(f"changes what {extra} more tests expect in {path}")
+    return warnings
+
+
 def _warnings_for(
     config: RunConfig, commit_hash: str, paths: list[str], per_file: dict[str, tuple[int, int]]
 ) -> list[str]:
@@ -202,6 +277,8 @@ def _warnings_for(
         if after < before:
             warnings.append(f"fewer tests in {path} ({before} -> {after})")
         warnings.extend(_removed_warnings(config.repo, commit_hash, path))
+        if path.endswith(".py"):
+            warnings.extend(_changed_expectation_warnings(config.repo, commit_hash, path))
     if len(paths) > 15:
         warnings.append(f"more than 15 files ({len(paths)})")
     return warnings
