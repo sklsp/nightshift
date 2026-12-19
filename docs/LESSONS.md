@@ -70,6 +70,10 @@ A Cline session can get stuck processing an oversized context for hours: the mod
 
 Never kill the Cline hub while doing this: other Cline sessions use it, and stopping it ends them too.
 
+## A failing test made to pass by rewriting the test
+
+An agent that cannot make new code pass a test sometimes makes the test pass instead: it rewrites the assertion, and the count of tests stays the same so nothing looks wrong. How to notice it: `nightshift review` warns "changes what <name> expects in <path>" when an item commit keeps a test but changes one of its checks; this covers python (via the AST) and javascript or typescript files (via a line scan). What to do: put the old test back and fix the code; changing an expectation is only right when the item asks for it, with the reason in the commit body.
+
 ## A stop that only removes the session from a list
 
 On a real run `agent.stop` deleted the stuck session from the history but the model kept generating behind it, so files changed long after the status said nothing was running; the supervisor relaunched over those late writes and raced them. How to notice it: files change while the status says nothing is running. What to set: `agent.stop_fallback`, a command that ends the agent for certain, for example a script that unloads the local model and loads it again, because a session without its model fails within a minute. Since 0.34.0 every stop ask goes through `_stop_agent`, which watches HEAD plus status until they stay unchanged for `agent.stop_settle_seconds`; it logs the first change, runs the fallback once when one is set, and gives up after ten windows with a single line so a session that keeps writing can never block the run for ever.

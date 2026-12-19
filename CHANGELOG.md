@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.35.0] - 2026-12-19
+
+- review: python tests now warn by name when an item commit keeps a test but changes what it checks ("changes what <name> expects in <path>", N check gone), because loosening or rewriting an assertion can hide a broken change behind the same test count
+- review: javascript and typescript test files get the same warning through a line scan (no parser): tests are found by their declaration lines, each check is grouped under its test name with parentheses kept balanced across lines, and re-indenting alone never warns; README.md and docs/ARCHITECTURE.md describe both warnings
+- agent rules, docs and version: one new rule in the start template ("never rewrite what a test expects unless the item says so"), docs/LESSONS.md gains the lesson about an agent making a failing test pass by rewriting it, and the version is 0.35.0
+
 ## [0.34.0] - 2026-12-19
 
 - config and agent: two new settings under [agent]: stop_settle_seconds (default 60), how long the repo must stay unchanged after agent.stop before a stop counts as worked, and stop_fallback, an optional command that ends the agent for certain ({session} is rejected at load time); agent.stop_fallback runs it once when set
