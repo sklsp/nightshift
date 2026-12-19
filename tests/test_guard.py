@@ -260,7 +260,8 @@ def test_install_keeps_the_hook_folder_out_of_git_status(tmp_path: Path) -> None
     assert run_git(repo, "init", "-q").returncode == 0
 
     install(repo, tmp_path / "run")
-    excluded = Path(run_git(repo, "rev-parse", "--git-path", "info/exclude").stdout.strip())
+    # git answers relative to the repo it was asked in, not to the folder the tests run in
+    excluded = repo / run_git(repo, "rev-parse", "--git-path", "info/exclude").stdout.strip()
     install(repo, tmp_path / "other run")  # a second install must not add the line twice
 
     lines = [line for line in excluded.read_text(encoding="utf-8").splitlines() if line]
