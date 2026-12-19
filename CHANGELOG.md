@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## [0.36.0] - 2026-12-19
+
+- hold file: new setting run.hold names a file another program creates while it needs the machine; supervise does not launch while it exists, stops a running session when it appears, and ends with exit code 3 so the run can be picked up later; doctor and status show it
+- finished runs: finish refreshes .gate/progress.md before it drops the progress file, and status reads that copy when the repo file is gone ("3/3 done (finished)", or "(progress file missing)" for a run that stopped halfway); --json has from_copy
+- queue: new --after <run dir> flag makes the queue wait for that run's supervisor to end before supervising its own runs, so two supervisors never drive one repo at once; while a live holder holds the repo lock it looks again every 20 seconds, then reads the last event of .gate/supervise.jsonl: "supervisor stops: all items done" prints "ended, starting", any other stop reason is printed as it stands and queue starts anyway, and a run with no running supervisor that left no stop line (killed or never started) gets one more look 20 seconds later before the queue exits with code 2 without supervising anything; --after goes through the same "does not exist or has no run.toml" check as the queued dirs
+- tests: eight new tests in tests/test_cli.py for the flag (the three endings, waiting on a live lock, the second look finding a late stop line, argument wiring from the CLI, a wrong directory stopping before anything and unchanged behaviour without --after), plus the version assertion bumped to 0.36.0
+
 ## [0.35.0] - 2026-12-19
 
 - review: python tests now warn by name when an item commit keeps a test but changes what it checks ("changes what <name> expects in <path>", N check gone), because loosening or rewriting an assertion can hide a broken change behind the same test count

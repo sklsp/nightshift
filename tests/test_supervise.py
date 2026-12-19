@@ -14,6 +14,7 @@ import pytest
 
 import nightshift.agent as agent_module
 import nightshift.git as git_module
+import nightshift.supervise as supervise_module
 from nightshift.cli import main
 from nightshift.config import DEFAULT_IDLE_IGNORE, RunConfig
 from nightshift.supervise import (
@@ -2529,6 +2530,171 @@ def test_crash_in_the_loop_logs_a_traceback_and_reraises(tmp_path: Path, monkeyp
     assert logs[-1] == "supervisor stops: crashed: RuntimeError: boom"
 
 
+# --- the hold file: another program claims the machine and supervise gets out of the way ----
+
+
+def _hold_setup(tmp_path: Path, config: RunConfig) -> tuple[RunConfig, Path]:
+    """A copy of config with a hold path inside tmp_path; the hold file itself is not created."""
+    return replace(config, hold=tmp_path / "hold"), tmp_path / "hold"
+
+
+def test_supervise_exits_at_once_when_the_hold_file_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another program already claimed the machine: supervise exits 3 before any session starts."""
+    config, run_dir = _setup(tmp_path, _UNTICKED, max_sessions=5)
+    config, hold = _hold_setup(tmp_path, config)
+    hold.write_text("claimed by another program\n", encoding="utf-8")
+
+    clock = Clock()
+    launches: list[str] = []
+
+    def fake_launch(cfg: RunConfig, message: str, run_dir: Path | None = None) -> int:
+        launches.append(message)
+        return 0
+
+    monkeypatch.setattr(agent_module, "is_running", lambda cfg, quiet=False: False)
+    monkeypatch.setattr(agent_module, "launch", fake_launch)
+
+    # A real lock directory so the run's supervisor lock is taken; it must be released on the way out.
+    gitdir = tmp_path / "gitdir"
+    gitdir.mkdir()
+    taken_paths: list[Path] = []
+    existed_after_take: list[bool] = []
+    real_take_lock = supervise_module._take_lock
+
+    def spy_take_lock(
+        path: Path, rd: Path, log: Callable[[str], None], alive: Callable[[int], bool]
+    ) -> bool:
+        taken = real_take_lock(path, rd, log, alive)
+        taken_paths.append(path)
+        existed_after_take.append(path.is_file())
+        return taken
+
+    monkeypatch.setattr(supervise_module, "_take_lock", spy_take_lock)
+
+    logs: list[str] = []
+    code = supervise(
+        config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append,
+        fingerprint=no_fingerprint, git_dir=lambda repo: gitdir, untracked=lambda repo: set(),
+    )
+
+    assert code == 3
+    assert launches == []  # no session ever started
+    assert logs == [
+        f"hold file present: {hold}",
+        "supervisor stops: on hold, run supervise again when the file is gone",
+    ]
+    # The lock was taken for this run and released again before supervise returned.
+    assert existed_after_take == [True]
+    assert not taken_paths[0].exists()
+
+
+def test_supervise_stops_a_running_session_when_the_hold_file_appears(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hold file appears mid-session: agent.stop is called once and supervise exits 3."""
+    config, run_dir = _setup(tmp_path, _UNTICKED, max_sessions=5)
+    config, hold = _hold_setup(tmp_path, config)  # the hold file does not exist yet
+
+    clock = Clock()
+    launches: list[str] = []
+    calls = {"n": 0}
+    stopped = {"count": 0}
+
+    def fake_is_running(cfg: RunConfig, quiet: bool = False) -> bool:
+        if stopped["count"]:
+            return False  # after the stop command ran, the agent is gone
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return False  # top of the loop: nothing running yet, so a session launches
+        hold.write_text("claimed by another program\n", encoding="utf-8")
+        return True  # every later poll sees a live agent and a present hold file
+
+    def fake_launch(cfg: RunConfig, message: str, run_dir: Path | None = None) -> int:
+        launches.append(message)
+        return 0
+
+    monkeypatch.setattr(agent_module, "is_running", fake_is_running)
+    monkeypatch.setattr(agent_module, "launch", fake_launch)
+    monkeypatch.setattr(
+        agent_module, "stop", lambda cfg: stopped.__setitem__("count", stopped["count"] + 1)
+    )
+
+    # A real lock directory and a spy on the lock so the test can see the lock released on the way out.
+    gitdir = tmp_path / "gitdir"
+    gitdir.mkdir()
+    taken_paths: list[Path] = []
+    real_take_lock = supervise_module._take_lock
+
+    def spy_take_lock(
+        path: Path, rd: Path, log: Callable[[str], None], alive: Callable[[int], bool]
+    ) -> bool:
+        taken = real_take_lock(path, rd, log, alive)
+        taken_paths.append(path)
+        return taken
+
+    monkeypatch.setattr(supervise_module, "_take_lock", spy_take_lock)
+
+    logs: list[str] = []
+    code = supervise(
+        config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append,
+        fingerprint=no_fingerprint, git_dir=lambda repo: gitdir, untracked=lambda repo: set(),
+    )
+
+    assert code == 3
+    assert launches == [_expected_message(run_dir)]
+    assert stopped["count"] == 1  # agent.stop called exactly once
+    assert logs == [
+        "launched the agent (exit 0)",
+        f"hold file appeared: {hold}",
+        "supervisor stops: on hold, run supervise again when the file is gone",
+    ]  # exactly one final line
+    # The lock was taken for this run and released again before supervise returned.
+    assert len(taken_paths) == 1
+    assert not taken_paths[0].exists()
+
+
+def test_supervise_does_not_start_a_second_session_while_the_hold_file_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hold file exists by the time a second session would start; supervise exits 3 instead."""
+    config, run_dir = _setup(tmp_path, _UNTICKED, max_sessions=5)  # two items: a second session would follow
+    config, hold = _hold_setup(tmp_path, config)
+
+    clock = Clock()
+    launches: list[str] = []
+    stopped = {"count": 0}
+
+    def fake_is_running(cfg: RunConfig, quiet: bool = False) -> bool:
+        return False  # the agent never stays up; every poll sees it ended
+
+    def fake_launch(cfg: RunConfig, message: str, run_dir: Path | None = None) -> int:
+        launches.append(message)
+        hold.write_text("claimed by another program\n", encoding="utf-8")  # while session one wraps up
+        return 0
+
+    monkeypatch.setattr(agent_module, "is_running", fake_is_running)
+    monkeypatch.setattr(agent_module, "launch", fake_launch)
+    monkeypatch.setattr(
+        agent_module, "stop", lambda cfg: stopped.__setitem__("count", stopped["count"] + 1)
+    )
+
+    logs: list[str] = []
+    code = supervise(
+        config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append,
+        fingerprint=no_fingerprint, git_dir=no_git_dir, untracked=lambda repo: set(),
+    )
+
+    assert code == 3
+    # Only session one launched; the second message found the hold file in place and stopped instead.
+    assert launches == [_expected_message(run_dir)]
+    # The agent already ended before the check ran, so there is no session left to stop: only a note.
+    assert stopped["count"] == 0
+    assert any(line.startswith(f"hold file present: {hold}") for line in logs)
+    assert logs[-1] == "supervisor stops: on hold, run supervise again when the file is gone"
+
+
 def test_fatal_exit_stops_a_running_agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     config, run_dir = _setup(tmp_path, _UNTICKED, max_sessions=10, stop=["fake-stop"])
     config = replace(config, session_pattern=r"session (\d+)")  # so the leftover check can name the session
@@ -2869,3 +3035,40 @@ def test_stop_watch_ignores_scratch_files(tmp_path: Path, monkeypatch: pytest.Mo
 
     assert "item T1 blocked by the supervisor after 1 minutes" in logs
     assert not any("after the stop" in line for line in logs)
+
+
+def test_the_hold_file_also_stops_the_extra_commit_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every item is ticked with work left uncommitted, and another program claims the machine: no extra session."""
+    config, run_dir = _git_dirty_repo(tmp_path)
+    config, hold = _hold_setup(tmp_path, config)
+    (config.repo / "one.txt").write_text("changed", encoding="utf-8")
+    clock = Clock()
+    polls = itertools.count(1)
+    launches: list[str] = []
+
+    def fake_is_running(cfg: RunConfig, quiet: bool = False) -> bool:
+        poll = next(polls)
+        if poll == 3:
+            (cfg.repo / "PROGRESS-sup.md").write_text(_TICKED, encoding="utf-8")
+        if poll == 4:
+            hold.write_text("claimed by another program\n", encoding="utf-8")  # the session has just ended
+        return poll in (2, 3)
+
+    def fake_launch(cfg: RunConfig, message: str, run_dir: Path | None = None) -> int:
+        launches.append(message)
+        return 0
+
+    monkeypatch.setattr(agent_module, "is_running", fake_is_running)
+    monkeypatch.setattr(agent_module, "launch", fake_launch)
+
+    logs: list[str] = []
+    code = supervise(config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append)
+
+    assert code == 3
+    assert launches == [_expected_message(run_dir)]
+    assert logs[-3:] == [
+        "every item is ticked but the repo has uncommitted changes: one.txt",
+        f"hold file present: {hold}",
+        "supervisor stops: on hold, run supervise again when the file is gone",
+    ]
+    assert (config.repo / "one.txt").read_text(encoding="utf-8") == "changed"

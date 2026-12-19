@@ -32,6 +32,8 @@ class RunConfig:
     command: list[str] = field(default_factory=lambda: ["nightshift"])
     templates: str = ""
     protect: list[str] = field(default_factory=list)
+    # path of the hold file another program creates while it needs the machine; None when run.hold is empty
+    hold: Path | None = None
     lint: list[str] = field(default_factory=list)
     pre: list[list[str]] = field(default_factory=list)
     min_passed: int = 1
@@ -58,7 +60,7 @@ class RunConfig:
 
 _SECTIONS = ("run", "check", "agent")
 
-_RUN_KEYS = {"name", "repo", "branch", "base", "prefix", "command", "templates", "protect"}
+_RUN_KEYS = {"name", "repo", "branch", "base", "prefix", "command", "templates", "protect", "hold"}
 _CHECK_KEYS = {"lint", "pre", "test", "min_passed", "wait_seconds", "timeout_hint_seconds"}
 _AGENT_KEYS = {
     "launch",
@@ -121,6 +123,14 @@ def load_config(run_dir: Path) -> RunConfig:
     templates = _str(run, "run", "templates", "")
     protect = _str_list(run, "run", "protect", [])
 
+    hold_raw = _str(run, "run", "hold", "")
+    # the file belongs to another program; a relative path is relative to the run dir, like repo and templates
+    hold: Path | None = None
+    if hold_raw:
+        hold = Path(hold_raw)
+        if not hold.is_absolute():
+            hold = (run_dir / hold).resolve()
+
     lint = _str_list(check, "check", "lint", [])
     pre = _str_list_of_lists(check, "check", "pre", [])
     test = _required_str_list(check, "check", "test")
@@ -178,6 +188,7 @@ def load_config(run_dir: Path) -> RunConfig:
         command=command,
         templates=templates,
         protect=protect,
+        hold=hold,
         lint=lint,
         pre=pre,
         min_passed=min_passed,

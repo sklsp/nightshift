@@ -6,7 +6,7 @@ from pathlib import Path
 from nightshift.config import RunConfig
 from nightshift.git import content_changed, current_branch, run_git
 from nightshift.progress import read_progress
-from nightshift.supervise import supervisor_lock_held
+from nightshift.supervise import refresh_progress_copy, supervisor_lock_held
 
 
 def progress_path(config: RunConfig) -> Path:
@@ -14,13 +14,14 @@ def progress_path(config: RunConfig) -> Path:
     return config.repo / f"PROGRESS-{config.name}.md"
 
 
-def run_finish(config: RunConfig) -> int:
+def run_finish(config: RunConfig, run_dir: Path | None = None) -> int:
     """Drop PROGRESS-<name>.md once every item is done or blocked; refuse while the run is still live.
 
     The refusals, in order: a live supervisor holds the repo lock, an item is not ticked or blocked,
     tracked files have uncommitted changes (line-ending-only changes do not count), and (when branch is set)
     the repo is on another branch. A missing progress file means finish already ran; that prints a note and
-    exits 0 without a commit.
+    exits 0 without a commit. When run_dir is given, the .gate copy of the progress file is refreshed just
+    before removal, so status can still report the finished run once cleanup takes the repo file away.
     """
     path = progress_path(config)
     if not path.is_file():
@@ -50,6 +51,9 @@ def run_finish(config: RunConfig) -> int:
         if actual != config.branch:
             print(f"repo is on branch {actual}, this run needs {config.branch}; refusing to finish", file=sys.stderr)
             return 1
+    if run_dir is not None:
+        # The copy must be complete before the repo file goes away; a failed copy never blocks finish.
+        refresh_progress_copy(path, run_dir)
     removed = run_git(config.repo, "rm", "-q", path.name)
     if removed.returncode != 0:
         print(f"git rm failed: {removed.stderr.strip()}", file=sys.stderr)

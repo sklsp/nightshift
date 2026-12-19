@@ -99,7 +99,7 @@ Python 3.11 or newer; no other dependencies. This puts `nightshift` on your PATH
 
    It refuses while another process holds the supervisor lock or any item is still open; dropping the file while the supervisor still runs would make the run look undone and restart it.
 
-To run several runs back to back, use `nightshift queue <run dir> [<run dir> ...]`: it first checks that every run dir exists with a run.toml, then supervises them in order and stops at the first non-zero exit code.
+To run several runs back to back, use `nightshift queue <run dir> [<run dir> ...]`: it first checks that every run dir exists with a run.toml, then supervises them in order and stops at the first non-zero exit code. With `--after <run dir>` it waits for that run's supervisor first: while a live holder holds the repo lock it looks again every 20 seconds, and once no holder is left it reads that run's last `.gate/supervise.jsonl` event, prints how the run ended ("supervisor stops: all items done" as "ended, starting", any other reason as it stands) and starts anyway; a killed or never-started run with no stop line gets one more look 20 seconds later before queue exits with code 2 without supervising anything.
 
 When an item is marked BLOCKED by the per-item time limit but you want to retry it instead of leaving it blocked, use `nightshift unblock <run dir> <item>`: it removes the " BLOCKED" marker from that item's unticked line in PROGRESS-<name>.md and prints the rewritten line. It refuses with exit 1 while a live supervisor holds the repo lock, when the progress file is missing, or when the item is not on it or not marked BLOCKED; docs/LESSONS.md has the full stuck-session recovery order.
 
@@ -208,6 +208,7 @@ myrun/                  the run directory, outside the repo
 | `run.command` | `["nightshift"]` | program the rendered spec tells the agent to run; for example `["/path/to/venv/bin/python", "-m", "nightshift"]` when it is not on PATH |
 | `run.templates` | `""` | directory of your own start.md and item.md templates, relative to this run dir or absolute; see "Your own templates" |
 | `run.protect` | `[]` | repo-relative posix path prefixes the agent must never touch (for example `.github/`); the commit check flags any commit that changes a matching file |
+| `run.hold` | `""` | path of a file another program creates while it needs the machine, relative to this run dir or absolute; while that file exists supervise stops before launching and ends with code 3 |
 | `check.test` | required | test command, run from the repo root |
 | `check.lint` | `[]` | optional lint command that must pass before tests start |
 | `check.pre` | `[]` | extra commands run after lint and before the tests, each a list of strings; first failure stops the start |

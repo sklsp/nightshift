@@ -526,3 +526,25 @@ def test_section_must_be_a_table(tmp_path: Path) -> None:
 
 def test_config_error_is_a_value_error() -> None:
     assert issubclass(ConfigError, ValueError)
+def test_hold_defaults_to_none(tmp_path: Path) -> None:
+    """A run.toml without a hold key parses exactly as before and cfg.hold is None."""
+    _write(tmp_path, MINIMAL)
+    assert load_config(tmp_path).hold is None
+
+
+def test_hold_relative_path_resolves_against_the_run_dir(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        '[run]\nname = "demo"\nrepo = "."\nhold = "hold"\n\n[check]\ntest = ["pytest", "-q"]',
+    )
+    assert load_config(tmp_path).hold == (tmp_path / "hold").resolve()
+
+
+def test_hold_absolute_path_is_kept_as_given(tmp_path: Path) -> None:
+    target = tmp_path / "elsewhere" / "nightshift-hold"
+    _write(
+        tmp_path,
+        f'[run]\nname = "demo"\nrepo = "."\nhold = "{target.as_posix()}"\n\n[check]\ntest = ["pytest", "-q"]',
+    )
+    assert load_config(tmp_path).hold == target.resolve()
+

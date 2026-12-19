@@ -67,8 +67,12 @@ def gate_progress_path(run_dir: Path) -> Path:
     return run_dir / ".gate" / "progress.md"
 
 
-def _refresh_progress_copy(progress_file: Path, run_dir: Path) -> None:
-    """Copy the repo progress file into .gate so a finished run stays finished if cleanup removes it."""
+def refresh_progress_copy(progress_file: Path, run_dir: Path) -> None:
+    """Copy the repo progress file into .gate so a finished run stays finished if cleanup removes it.
+
+    finish calls this just before dropping the repo file, so the copy is complete when later readers,
+    status among them, fall back to it.
+    """
     target = gate_progress_path(run_dir)
     if not progress_file.is_file():
         return
@@ -536,7 +540,7 @@ def supervise(
                 if wait_for > 0:
                     sleep(wait_for)
                 last_poll = now()
-                _refresh_progress_copy(progress_path, run_dir)
+                refresh_progress_copy(progress_path, run_dir)
                 status = agent.is_running(config, quiet=unknown_streak > 0)
                 if status is None:
                     unknown_streak += 1
@@ -566,6 +570,16 @@ def supervise(
                     if last_line is not None:
                         _log_with_events(f"launch output: {last_line}")
                 return code
+
+            def _hold_stop() -> int | None:
+                """Exit code 3 when the hold file is there, so no session launches over another program's claim.
+
+                The supervisor only reads that file; creating and removing it belongs to whoever set the hold.
+                """
+                if config.hold is not None and config.hold.exists():
+                    _log_with_events(f"hold file present: {config.hold}")
+                    return _stop_supervising(3, "on hold, run supervise again when the file is gone")
+                return None
 
             def _check_item_limit() -> None:
                 """Block the current item when it has been next for item_minutes without a commit.
@@ -612,6 +626,9 @@ def supervise(
                 while status is None and not _status_gave_up():
                     status = _status()
                 if status is False:
+                    held = _hold_stop()
+                    if held is not None:
+                        return held
                     _launch_session(message)
                     started = False
                     for _poll in range(config.launch_grace_polls):
@@ -646,6 +663,11 @@ def supervise(
                     status = _status()
                     if status is False or (status is None and _status_gave_up()):
                         break
+                    if config.hold is not None and config.hold.exists():
+                        # another program needs the machine now: stop this session cleanly, then end the run
+                        _log_with_events(f"hold file appeared: {config.hold}")
+                        _stop_agent()
+                        return _stop_supervising(3, "on hold, run supervise again when the file is gone")
                     fp = fingerprint(config.repo)
                     if fp is not None:
                         # scratch files must not reset the idle clock; tracked changes always count, whatever their name
@@ -709,6 +731,9 @@ def supervise(
                         f"Commit the work of the last ticked item now: stage only that item's files and "
                         f"{progress_path.name}, then stop."
                     )
+                    held = _hold_stop()
+                    if held is not None:
+                        return held
                     _launch_session(commit_message)
                     # give the agent the same grace polls as a normal launch to show up as running, so a
                     # slow start is not mistaken for a session that already ended

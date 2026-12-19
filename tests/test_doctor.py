@@ -63,6 +63,27 @@ def test_doctor_healthy_run_is_all_ok(tmp_path: Path, capsys: pytest.CaptureFixt
     ]
 
 
+def test_doctor_hold_line(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """doctor reports the hold path when set: an ok note while it is absent, a note once it exists."""
+    run_dir = _healthy_run(tmp_path)
+
+    main(["doctor", str(run_dir)])  # no hold configured: no line at all
+    lines = capsys.readouterr().out.splitlines()
+    assert not any("hold" in line for line in lines)
+
+    hold = tmp_path / "hold"
+    _rewrite_toml(run_dir, "\n[check]\n", f'\nhold = "{hold.as_posix()}"\n\n[check]\n')
+
+    main(["doctor", str(run_dir)])
+    lines = capsys.readouterr().out.splitlines()
+    assert f"ok   hold: {hold.resolve()} (not present)" in lines  # the healthy state of a run on hold
+
+    hold.write_text("claimed by another program\n", encoding="utf-8")
+    main(["doctor", str(run_dir)])
+    lines = capsys.readouterr().out.splitlines()
+    assert any(line.startswith(f"note hold: {hold}") and "is present" in line for line in lines)
+
+
 def test_doctor_full_config_names_every_check(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     run_dir = _healthy_run(tmp_path)
     exe = Path(sys.executable).as_posix()

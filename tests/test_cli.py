@@ -91,6 +91,112 @@ def test_status_without_progress_file(tmp_path: Path, capsys: pytest.CaptureFixt
     assert lines[-1].startswith("commits:")
 
 
+def test_status_notes_the_hold_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """status prints an on-hold line only while the hold file exists; unset or absent stay silent."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_dir = _make_run(tmp_path, repo)
+    hold = tmp_path / "hold"
+
+    assert main(["status", str(run_dir)]) == 0  # no hold configured: no line at all
+    lines = capsys.readouterr().out.splitlines()
+    assert not any("on hold" in line for line in lines)
+
+    toml_path = run_dir / "run.toml"
+    text = toml_path.read_text(encoding="utf-8")
+    toml_path.write_text(text.replace("[check]", f'hold = "{hold.as_posix()}"\n[check]'), encoding="utf-8")
+
+    assert main(["status", str(run_dir)]) == 0  # hold set but absent: still no line
+    lines = capsys.readouterr().out.splitlines()
+    assert not any("on hold" in line for line in lines)
+
+    hold.write_text("claimed by another program\n", encoding="utf-8")
+    assert main(["status", str(run_dir)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert f"on hold: {hold.resolve()}" in lines
+
+    # --json carries the same fact as the "hold" key: the path while it exists, null when absent.
+    toml_path.write_text(
+        text.replace("[check]", 'hold = ""\n[check]'), encoding="utf-8"
+    )
+    assert main(["status", str(run_dir), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["hold"] is None
+
+    toml_path.write_text(
+        text.replace("[check]", f'hold = "{hold.as_posix()}"\n[check]'), encoding="utf-8"
+    )
+    assert main(["status", str(run_dir), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["hold"] == str(hold.resolve())
+
+
+def _write_copy(run_dir: Path, text: str) -> Path:
+    """Write .gate/progress.md in run dir and return its path."""
+    gate_dir = run_dir / ".gate"
+    gate_dir.mkdir()
+    copy = gate_dir / "progress.md"
+    copy.write_text(text, encoding="utf-8")
+    return copy
+
+
+def test_status_reads_a_finished_gate_copy(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """finish refreshes the .gate copy before cleanup takes the repo file; status still counts it."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_dir = _make_run(tmp_path, repo)
+    _write_copy(run_dir, "- [x] N1. first item\n- [x] N2. second item\n")
+
+    assert main(["status", str(run_dir)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "st: 2/2 done (finished)"
+    assert "blocked: none" in lines
+    assert "next: none" in lines
+
+    # --json carries the same numbers, marked as coming from the copy
+    assert main(["status", str(run_dir), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["from_copy"] is True
+    assert payload["total"] == 2
+    assert payload["done"] == [1, 2]
+
+
+def test_status_reads_a_half_finished_gate_copy(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A run that stopped before finishing leaves a copy; status counts it and says the file is missing."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_dir = _make_run(tmp_path, repo)
+    _write_copy(run_dir, "- [x] N1. first item\n- [ ] N2. second item\n")
+
+    assert main(["status", str(run_dir)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "st: 1/2 done (progress file missing)"
+    assert "next: N2 second item" in lines
+
+    # --json carries the same numbers and the next item, marked as coming from the copy
+    assert main(["status", str(run_dir), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["from_copy"] is True
+    assert payload["next_item"] == 2
+
+
+def test_status_prefers_the_repo_file_over_a_stale_copy(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """The repo file wins whenever both are there; a stale copy never overrides live counts."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_dir = _make_run(tmp_path, repo)
+    (repo / "PROGRESS-st.md").write_text("- [x] N1. first item\n- [ ] N2. second item\n", encoding="utf-8")
+    # a copy from an older, fully ticked version of the same run: it must be ignored entirely
+    _write_copy(run_dir, "- [x] N1. first item\n- [x] N2. second item\n- [x] N3. third item\n")
+
+    assert main(["status", str(run_dir)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "st: 1/2 done"  # no suffix: the numbers come from the repo file
+
+    assert main(["status", str(run_dir), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["from_copy"] is False
+    assert payload["total"] == 2
+
+
 def test_status_json_with_progress(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     if shutil.which("git") is None:
         pytest.skip("git not on PATH")
@@ -128,6 +234,10 @@ def test_status_json_with_progress(tmp_path: Path, capsys: pytest.CaptureFixture
         "supervisor_running",
         "repo_lock_run",
         "updated",
+        "hold",
+        # W2: the JSON carries the same numbers as text plus from_copy, true only when they come
+        # from .gate/progress.md because cleanup removed the repo progress file
+        "from_copy",
     }
     assert payload["name"] == "st"
     assert payload["total"] == 3
@@ -145,6 +255,8 @@ def test_status_json_with_progress(tmp_path: Path, capsys: pytest.CaptureFixture
     # no lock file and no event lines: the supervisor is not running and nothing was updated
     assert payload["supervisor_running"] is False
     assert payload["updated"] is None
+    # run.toml sets no hold: the key is present and null, text mode prints nothing extra
+    assert payload["hold"] is None
 
 
 def test_status_json_fresh_run(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -169,6 +281,9 @@ def test_status_json_fresh_run(tmp_path: Path, capsys: pytest.CaptureFixture[str
         "supervisor_running",
         "repo_lock_run",
         "updated",
+        "hold",
+        # W2: same key as every other status --json payload; false here because no repo file and no copy exist
+        "from_copy",
     }
     assert payload["name"] == "st"
     assert payload["total"] == 0
@@ -184,6 +299,10 @@ def test_status_json_fresh_run(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert payload["supervisor_running"] is False
     assert payload["repo_lock_run"] is None
     assert payload["updated"] is None
+    # run.toml sets no hold: the key is present and null
+    assert payload["hold"] is None
+    # neither a repo file nor a copy exists here, so the numbers are empty and not from a copy
+    assert payload["from_copy"] is False
 
 
 def _dead_pid() -> int:
@@ -323,7 +442,7 @@ def test_version_flag_prints_version_and_exits_zero(capsys: pytest.CaptureFixtur
     with pytest.raises(SystemExit) as excinfo:
         main(["--version"])
     assert excinfo.value.code == 0
-    assert "nightshift 0.35.0" in capsys.readouterr().out
+    assert "nightshift 0.36.0" in capsys.readouterr().out
 
 
 def test_gate_start_and_wait_via_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -1022,6 +1141,279 @@ def test_queue_missing_run_dir_stops_before_anything(
     err = capsys.readouterr().err
     assert not ran
     assert f"error: {missing} does not exist or has no run.toml" in err
+
+
+def _write_supervisor_events(run_dir: Path, *messages: str) -> None:
+    """Write .gate/supervise.jsonl with one event per message for the --after wait to read."""
+    gate = run_dir / ".gate"
+    gate.mkdir()
+    lines = "".join(
+        json.dumps({"t": "2026-12-19T10:00:00", "msg": message}) + "\n" for message in messages
+    )
+    (gate / "supervise.jsonl").write_text(lines, encoding="utf-8")
+
+
+def test_queue_after_starts_when_the_run_ended_all_items_done(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The clean stop line prints 'ended, starting' and queue supervises on without waiting."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    after = _queue_run(tmp_path, repo, 9)
+    first = _queue_run(tmp_path, repo, 1)
+    _write_supervisor_events(after, "agent launched", "supervisor stops: all items done")
+    ran: list[Path] = []
+
+    def fake_supervise(config: object, run_dir: Path) -> int:
+        ran.append(run_dir)
+        return 0
+
+    monkeypatch.setattr(cli_module, "supervisor_lock_holder_run", lambda _repo: None)
+    monkeypatch.setattr(cli_module, "supervise", fake_supervise)
+
+    waits: list[float] = []
+
+    def record_wait(seconds: float) -> None:
+        waits.append(seconds)
+
+    assert cli_module._queue([first], after=after, sleep=record_wait) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert f"queue: {after} ended, starting" in out
+    assert ran == [first]
+    # no live lock and the stop line is there on the first read: queue never sleeps at all
+    assert waits == []
+
+
+def test_queue_after_waits_while_a_live_supervisor_holds_the_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A live lock on the repo means queue keeps waiting, one 20 second look at a time."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    after = _queue_run(tmp_path, repo, 9)
+    first = _queue_run(tmp_path, repo, 1)
+    _write_supervisor_events(after, "supervisor stops: all items done")
+    holders: list[str | None] = [str(after), None]
+
+    def fake_holder(_repo: Path) -> str | None:
+        return holders.pop(0)
+
+    ran: list[Path] = []
+
+    def fake_supervise(config: object, run_dir: Path) -> int:
+        ran.append(run_dir)
+        return 0
+
+    monkeypatch.setattr(cli_module, "supervisor_lock_holder_run", fake_holder)
+    monkeypatch.setattr(cli_module, "supervise", fake_supervise)
+
+    waits: list[float] = []
+
+    def record_wait(seconds: float) -> None:
+        waits.append(seconds)
+
+    assert cli_module._queue([first], after=after, sleep=record_wait) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert f"queue: {after} ended, starting" in out
+    assert ran == [first]
+    # one wait for the lock to go away, then the stop line is already there: exactly one sleep
+    assert waits == [20.0]
+
+
+def test_queue_after_other_stop_reason_starts_anyway(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Any other stop reason is printed as it stands and queue starts anyway."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    after = _queue_run(tmp_path, repo, 9)
+    first = _queue_run(tmp_path, repo, 1)
+    _write_supervisor_events(after, "agent launched", "supervisor stops: crashed: RuntimeError: boom")
+    ran: list[Path] = []
+
+    def fake_supervise(config: object, run_dir: Path) -> int:
+        ran.append(run_dir)
+        return 0
+
+    monkeypatch.setattr(cli_module, "supervisor_lock_holder_run", lambda _repo: None)
+    monkeypatch.setattr(cli_module, "supervise", fake_supervise)
+
+    waits: list[float] = []
+
+    def record_wait(seconds: float) -> None:
+        waits.append(seconds)
+
+    assert cli_module._queue([first], after=after, sleep=record_wait) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert f"queue: {after} ended with: crashed: RuntimeError: boom; starting anyway" in out
+    assert ran == [first]
+
+
+def test_queue_after_without_a_stop_line_starts_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A killed run (last event is not a stop line) and a run that never started both end in code 2."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    after = _queue_run(tmp_path, repo, 9)
+    never_started = _queue_run(tmp_path, repo, 10)
+    first = _queue_run(tmp_path, repo, 1)
+    _write_supervisor_events(after, "agent launched")  # killed mid-run: no stop line ever lands
+    ran: list[Path] = []
+
+    def fake_supervise(config: object, run_dir: Path) -> int:
+        ran.append(run_dir)
+        return 0
+
+    monkeypatch.setattr(cli_module, "supervisor_lock_holder_run", lambda _repo: None)
+    monkeypatch.setattr(cli_module, "supervise", fake_supervise)
+
+    waits: list[float] = []
+
+    def record_wait(seconds: float) -> None:
+        waits.append(seconds)
+
+    assert cli_module._queue([first], after=after, sleep=record_wait) == 2
+    err = capsys.readouterr().err
+    assert f"queue: {after} has no running supervisor and no stop line; nothing started" in err
+    # the second look happened once per call and found nothing new both times
+    assert waits == [20.0]
+
+    # a run dir with no .gate at all (never started) takes the same road
+    assert cli_module._queue([first], after=never_started, sleep=record_wait) == 2
+    err = capsys.readouterr().err
+    assert f"queue: {never_started} has no running supervisor and no stop line; nothing started" in err
+    assert waits == [20.0, 20.0]
+    assert not ran
+
+
+def test_queue_after_second_look_finds_a_late_stop_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A supervisor that just ended may write its stop line after the lock is gone; queue looks once more."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    after = _queue_run(tmp_path, repo, 9)
+    first = _queue_run(tmp_path, repo, 1)
+    reads = {"count": 0}
+
+    def late_events(_run_dir: Path) -> list[dict[str, str]]:
+        reads["count"] += 1
+        if reads["count"] == 1:
+            return [{"t": "2026-12-19T10:00:00", "msg": "agent launched"}]
+        return [
+            {"t": "2026-12-19T10:00:00", "msg": "agent launched"},
+            {"t": "2026-12-19T10:00:00", "msg": "supervisor stops: all items done"},
+        ]
+
+    ran: list[Path] = []
+
+    def fake_supervise(config: object, run_dir: Path) -> int:
+        ran.append(run_dir)
+        return 0
+
+    monkeypatch.setattr(cli_module, "supervisor_lock_holder_run", lambda _repo: None)
+    monkeypatch.setattr(cli_module, "read_supervisor_events", late_events)
+    monkeypatch.setattr(cli_module, "supervise", fake_supervise)
+
+    waits: list[float] = []
+
+    def record_wait(seconds: float) -> None:
+        waits.append(seconds)
+
+    assert cli_module._queue([first], after=after, sleep=record_wait) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert f"queue: {after} ended, starting" in out
+    assert ran == [first]
+    # one wait for the late stop line; no lock wait because the lock was already gone
+    assert waits == [20.0]
+
+
+def test_queue_after_missing_run_dir_stops_before_anything(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A wrong --after directory is checked like the others, before any waiting or supervising."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    first = _queue_run(tmp_path, repo, 1)
+    missing = tmp_path / "nope"
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    ran: list[Path] = []
+
+    def fake_supervise(config: object, run_dir: Path) -> int:
+        ran.append(run_dir)
+        return 0
+
+    monkeypatch.setattr(cli_module, "supervise", fake_supervise)
+
+    assert main(["queue", "--after", str(missing), str(first)]) == 2
+    err = capsys.readouterr().err
+    assert not ran
+    assert f"error: {missing} does not exist or has no run.toml" in err
+
+    # a directory without run.toml fails the same check
+    assert main(["queue", "--after", str(empty), str(first)]) == 2
+    err = capsys.readouterr().err
+    assert not ran
+    assert f"error: {empty} does not exist or has no run.toml" in err
+
+
+def test_queue_after_argument_reaches_the_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The --after argument of the CLI reaches _wait_for_after with the run dir before anything supervises."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    after = _queue_run(tmp_path, repo, 9)
+    first = _queue_run(tmp_path, repo, 1)
+    seen: list[Path] = []
+
+    def fake_wait(run_dir: Path, *, sleep: object) -> int:
+        seen.append(run_dir)
+        return 0
+
+    ran: list[Path] = []
+
+    def fake_supervise(config: object, run_dir: Path) -> int:
+        ran.append(run_dir)
+        return 0
+
+    monkeypatch.setattr(cli_module, "_wait_for_after", fake_wait)
+    monkeypatch.setattr(cli_module, "supervise", fake_supervise)
+
+    assert main(["queue", "--after", str(after), str(first)]) == 0
+    assert seen == [after]
+    assert ran == [first]
+
+
+def test_queue_without_after_never_waits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Without --after the queue behaves exactly as before and its sleep is never called."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    first = _queue_run(tmp_path, repo, 1)
+    second = _queue_run(tmp_path, repo, 2)
+    ran: list[Path] = []
+
+    def fake_supervise(config: object, run_dir: Path) -> int:
+        ran.append(run_dir)
+        return 0
+
+    monkeypatch.setattr(cli_module, "supervise", fake_supervise)
+
+    def no_wait(seconds: float) -> None:
+        raise AssertionError("queue waited although --after was not given")
+
+    assert cli_module._queue([first, second], sleep=no_wait) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert ran == [first, second]
+    assert out[-3:] == [
+        f"queue: {first} finished with 0",
+        f"queue: {second} finished with 0",
+        "queue: all 2 runs finished",
+    ]
 
 
 def _unblock_run(tmp_path: Path) -> tuple[Path, Path]:
