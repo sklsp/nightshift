@@ -1,5 +1,6 @@
 """Tests for the nightshift command line interface."""
 
+import io
 import json
 import os
 import shutil
@@ -1337,3 +1338,41 @@ def test_rewrite_templates_line_repoints_a_relative_value(tmp_path: Path) -> Non
     rewritten = cli_module._rewrite_templates_line(line, from_dir, run_dir)
 
     assert rewritten == 'templates = "../old/shared/tpl"  # keep in sync\r\n'
+
+
+def test_review_survives_a_console_that_cannot_show_the_subjects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """main() re-points a cp1252 stdout at utf-8, so subjects holding U+2603 or a BOM print as-is."""
+    if shutil.which("git") is None:
+        pytest.skip("git not on PATH")
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "a.txt").write_text("root\n", encoding="utf-8")
+    _git(repo, "init")
+    _git(repo, "add", ".")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "first commit")
+
+    # One item commit whose subject holds characters cp1252 cannot show...
+    (repo / "b.txt").write_text("one\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "N1: café \u2603 snowman")
+    # ...and one whose subject hides behind a byte-order mark; it matches no prefix, so review warns verbatim.
+    (repo / "c.txt").write_text("two\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "\ufeffbom note")
+
+    run_dir = _make_run(tmp_path, repo)
+    (run_dir / "items.md").write_text("# Items\n\n## café \u2603 snowman\nDo the thing.\n", encoding="utf-8")
+
+    buffer = io.BytesIO()
+    console = io.TextIOWrapper(buffer, encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", console)
+
+    assert main(["review", str(run_dir)]) == 0
+    console.flush()
+    text = buffer.getvalue().decode("utf-8")
+    # The matched item commit rendered its block header, and the warning quotes the BOM subject verbatim.
+    assert "N1 café \u2603 snowman (" in text
+    assert "\ufeffbom note" in text
