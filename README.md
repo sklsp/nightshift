@@ -99,7 +99,7 @@ Python 3.11 or newer; no other dependencies. This puts `nightshift` on your PATH
 
    It refuses while another process holds the supervisor lock or any item is still open; dropping the file while the supervisor still runs would make the run look undone and restart it.
 
-To run several runs back to back, use `nightshift queue <run dir> [<run dir> ...]`: it first checks that every run dir exists with a run.toml, then supervises them in order and stops at the first non-zero exit code.
+To run several runs back to back, use `nightshift queue <run dir> [<run dir> ...]`: it first checks that every run dir exists with a run.toml, then supervises them in order and stops at the first non-zero exit code. With `--after <run dir>` it waits for that run's supervisor first: while a live holder holds the repo lock it looks again every 20 seconds, and once no holder is left it reads that run's last `.gate/supervise.jsonl` event, prints how the run ended ("supervisor stops: all items done" as "ended, starting", any other reason as it stands) and starts anyway; a killed or never-started run with no stop line gets one more look 20 seconds later before queue exits with code 2 without supervising anything.
 
 When an item is marked BLOCKED by the per-item time limit but you want to retry it instead of leaving it blocked, use `nightshift unblock <run dir> <item>`: it removes the " BLOCKED" marker from that item's unticked line in PROGRESS-<name>.md and prints the rewritten line. It refuses with exit 1 while a live supervisor holds the repo lock, when the progress file is missing, or when the item is not on it or not marked BLOCKED; docs/LESSONS.md has the full stuck-session recovery order.
 

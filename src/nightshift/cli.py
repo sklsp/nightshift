@@ -7,7 +7,9 @@ import os
 import re
 import shutil
 import sys
+import time
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -126,6 +128,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     queue_parser = subparsers.add_parser("queue", help="supervise several run dirs back to back, in order")
     queue_parser.add_argument("run_dirs", nargs="+", type=Path, help="run directories, supervised in order")
+    queue_parser.add_argument(
+        "--after",
+        type=Path,
+        default=None,
+        metavar="RUN_DIR",
+        help="wait for this run's supervisor to end before supervising anything",
+    )
 
     status_parser = subparsers.add_parser("status", help="print a one-screen summary of the run")
     status_parser.add_argument("run_dir", type=Path, help="path of an existing run directory")
@@ -219,7 +228,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "supervise":
         return _supervise(args.run_dir)
     if args.command == "queue":
-        return _queue(args.run_dirs)
+        return _queue(args.run_dirs, after=args.after)
     if args.command == "status":
         return _status(args.run_dir, as_json=args.json)
     if args.command == "unblock":
@@ -398,12 +407,67 @@ def _supervise(run_dir: Path) -> int:
         return 1
 
 
-def _queue(run_dirs: list[Path]) -> int:
-    """Supervise each run dir in order; stop at the first non-zero code."""
-    for run_dir in run_dirs:
+_AFTER_WAIT_SECONDS = 20.0
+_STOP_LINE_PREFIX = "supervisor stops: "
+
+
+def _last_event_is_stop_line(events: list[dict[str, str]]) -> bool:
+    """True when the last supervisor event is a 'supervisor stops:' line."""
+    return bool(events) and events[-1]["msg"].startswith(_STOP_LINE_PREFIX)
+
+
+def _wait_for_after(run_dir: Path, *, sleep: Callable[[float], None] = time.sleep) -> int:
+    """Wait until the --after run's supervisor has ended; 0 when queue may start, 2 when nothing can.
+
+    While a live supervisor holds the lock of that run's repo, wait and look again every 20 seconds; any
+    holder counts, because the runs queue supervises next would refuse to start over the same lock. When
+    no live supervisor holds it, read the last supervisor event: "supervisor stops: all items done" is a
+    clean end, any other stop reason ends that run but lets queue start anyway, and no stop line as the
+    last event (killed, or never started) stops queue with code 2. A supervisor that just ended may write
+    its last event a moment after the lock is gone, so before deciding on the third case wait once more
+    and look again. sleep is an argument so tests never really wait.
+    """
+    try:
+        config = load_config(run_dir)
+    except ConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    while supervisor_lock_holder_run(config.repo) is not None:
+        sleep(_AFTER_WAIT_SECONDS)
+    events = read_supervisor_events(run_dir)
+    if not _last_event_is_stop_line(events):
+        sleep(_AFTER_WAIT_SECONDS)
+        events = read_supervisor_events(run_dir)
+    last = events[-1]["msg"] if events else ""
+    if last == f"{_STOP_LINE_PREFIX}all items done":
+        print(f"queue: {run_dir} ended, starting", flush=True)
+        return 0
+    if last.startswith(_STOP_LINE_PREFIX):
+        reason = last[len(_STOP_LINE_PREFIX):]
+        print(f"queue: {run_dir} ended with: {reason}; starting anyway", flush=True)
+        return 0
+    print(
+        f"queue: {run_dir} has no running supervisor and no stop line; nothing started",
+        file=sys.stderr,
+    )
+    return 2
+
+
+def _queue(run_dirs: list[Path], after: Path | None = None, sleep: Callable[[float], None] = time.sleep) -> int:
+    """Supervise each run dir in order; stop at the first non-zero code.
+
+    With --after, wait for that run's supervisor to end before anything starts, and give up when it left
+    no running supervisor and no stop line. sleep is an argument so tests never really wait.
+    """
+    checked = ([after] if after is not None else []) + list(run_dirs)
+    for run_dir in checked:
         if not run_dir.is_dir() or not (run_dir / "run.toml").is_file():
             print(f"error: {run_dir} does not exist or has no run.toml", file=sys.stderr)
             return 2
+    if after is not None:
+        code = _wait_for_after(after, sleep=sleep)
+        if code != 0:
+            return code
     for run_dir in run_dirs:
         code = _supervise(run_dir)
         print(f"queue: {run_dir} finished with {code}", flush=True)
