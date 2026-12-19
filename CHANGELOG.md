@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.34.0] - 2026-12-19
+
+- config and agent: two new settings under [agent]: stop_settle_seconds (default 60), how long the repo must stay unchanged after agent.stop before a stop counts as worked, and stop_fallback, an optional command that ends the agent for certain ({session} is rejected at load time); agent.stop_fallback runs it once when set
+- supervise: every stop ask goes through _stop_agent, which watches HEAD plus status (filtered by agent.idle_ignore like the idle clock) until it stays unchanged for stop_settle_seconds; the first change is logged once and runs agent.stop_fallback once when one is set, ten windows at most end the watch with "the repo is still changing after the stop; going on anyway"
+- doctor and docs: doctor prints one note line when agent.stop is set but agent.stop_fallback is not ("note stop_fallback: not set; ..."), or "ok   stop_fallback: <the command>" when both are set, without ever changing the exit code; docs/LESSONS.md, docs/ARCHITECTURE.md and README describe the check
+
 ## [0.33.1] - 2026-12-19
 
 - console and subjects: the CLI never crashes on characters a Windows console cannot display, reconfiguring stdout to UTF-8 with errors=replace at startup; commit_log, read_commits and the status commit list strip a leading U+FEFF from every subject once when reading it, so a BOM-prefixed commit counts as its item's commit in review, report, history and commits, and review adds "subject starts with a byte-order mark (U+FEFF)" to that commit's block

@@ -16,6 +16,7 @@ from nightshift.agent import (
     launch,
     session_id,
     stop,
+    stop_fallback,
 )
 from nightshift.config import RunConfig
 
@@ -387,3 +388,67 @@ def test_stop_with_empty_config_runs_nothing(tmp_path: Path, monkeypatch: pytest
 
     # A run without agent.stop must not spawn any process at all.
     assert calls == []
+
+
+def test_stop_fallback_empty_config_returns_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(list(command))
+        return subprocess.CompletedProcess(args=command, returncode=0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    config = _config(tmp_path)  # stop_fallback stays empty
+
+    assert stop_fallback(config) is None
+    assert calls == []
+
+
+def test_stop_fallback_returns_exit_code_and_runs_in_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[tuple[list[str], object]] = []
+
+    def fake_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        seen.append((list(command), kwargs.get("cwd")))
+        return subprocess.CompletedProcess(args=command, returncode=4)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    config = _config(tmp_path)
+    config_fallback = RunConfig(
+        name=config.name,
+        repo=config.repo,
+        test=config.test,
+        stop_fallback=["lms", "unload"],
+    )
+
+    assert stop_fallback(config_fallback) == 4
+    # The command runs as configured (no {session} substitution exists) inside the repo.
+    assert seen == [(["lms", "unload"], config.repo)]
+
+
+def test_stop_fallback_real_command_exit_code(tmp_path: Path) -> None:
+    config = RunConfig(
+        name="agent-test",
+        repo=tmp_path,
+        test=[sys.executable, "-c", "print('1 passed in 0.01s')"],
+        stop_fallback=[sys.executable, "-c", "import sys; sys.exit(7)"],
+    )
+
+    assert stop_fallback(config) == 7
+
+
+def test_stop_fallback_missing_program_returns_127_and_one_stderr_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = RunConfig(
+        name="agent-test",
+        repo=tmp_path,
+        test=[sys.executable, "-c", "print('1 passed in 0.01s')"],
+        stop_fallback=["nightshift-no-such-program-xyz", "--flag"],
+    )
+
+    assert stop_fallback(config) == 127
+    lines = [line for line in capsys.readouterr().err.splitlines() if line.strip()]
+    assert len(lines) == 1
+    assert "agent stop fallback failed to start" in lines[0]

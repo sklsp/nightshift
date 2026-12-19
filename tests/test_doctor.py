@@ -229,7 +229,7 @@ def test_doctor_wait_seconds_not_below_timeout_hint(tmp_path: Path, capsys: pyte
     assert "problem: timing: lower check.wait_seconds below check.timeout_hint_seconds" in lines
 
 
-def _add_agent_stop(run_dir: Path, printed: str, stop_args: list[str]) -> None:
+def _add_agent_stop(run_dir: Path, printed: str, stop_args: list[str], fallback_args: list[str] | None = None) -> None:
     """Add an [agent] section whose status prints one fixed line and stop uses the given args."""
     exe = Path(sys.executable).as_posix()
     status_cmd = [exe, "-c", f'print("{printed}")']
@@ -240,6 +240,8 @@ def _add_agent_stop(run_dir: Path, printed: str, stop_args: list[str]) -> None:
         'session_pattern = "sessionId=([^ ]+)"\n'
         f"stop = {stop_args!r}\n"
     )
+    if fallback_args is not None:
+        agent_section += f"stop_fallback = {fallback_args!r}\n"
     _rewrite_toml(run_dir, "timeout_hint_seconds = 30\n", agent_section)
 
 
@@ -258,6 +260,9 @@ def test_doctor_stop_session_ok_line_names_the_session(tmp_path: Path, capsys: p
         "ok: test command",
         "ok: agent status",
         "ok   stop would end session abc-123",
+        # H3 added this line on purpose: every run with a stop and no fallback now carries the note.
+        "note stop_fallback: not set; if agent.stop only removes the session from a list, "
+        "the agent can keep writing",
         "ok: timing",
     ]
 
@@ -278,6 +283,9 @@ def test_doctor_stop_session_warns_when_nothing_matches(tmp_path: Path, capsys: 
         "ok: agent status",
         "note stop: session_pattern matches nothing in the status output yet; that is normal before this run's "
         "first session (the newest session is another repo's); run doctor again after the first launch to check it",
+        # H3 added this line on purpose: every run with a stop and no fallback now carries the note.
+        "note stop_fallback: not set; if agent.stop only removes the session from a list, "
+        "the agent can keep writing",
         "ok: timing",
     ]
 
@@ -296,6 +304,52 @@ def test_doctor_stop_without_session_prints_no_line(tmp_path: Path, capsys: pyte
         "ok: repo",
         "ok: test command",
         "ok: agent status",
+        # H3 added this line on purpose: every run with a stop and no fallback now carries the note.
+        "note stop_fallback: not set; if agent.stop only removes the session from a list, "
+        "the agent can keep writing",
+        "ok: timing",
+    ]
+
+
+def test_doctor_stop_without_fallback_notes_it(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A stop without a fallback gets one note line and never changes the exit code."""
+    run_dir = _healthy_run(tmp_path)
+    _add_agent_stop(run_dir, "no session around", ["fake-stop"])
+
+    code = main(["doctor", str(run_dir)])
+
+    lines = capsys.readouterr().out.splitlines()
+    assert code == 0
+    assert lines == [
+        "ok: run.toml",
+        "ok: items.md",
+        "ok: repo",
+        "ok: test command",
+        "ok: agent status",
+        "note stop_fallback: not set; if agent.stop only removes the session from a list, "
+        "the agent can keep writing",
+        "ok: timing",
+    ]
+
+
+def test_doctor_stop_with_fallback_prints_the_ok_line(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Both set: one ok line naming the fallback command joined with spaces."""
+    run_dir = _healthy_run(tmp_path)
+    _add_agent_stop(
+        run_dir, "no session around", ["fake-stop"], fallback_args=["fake-unload", "--all"]
+    )
+
+    code = main(["doctor", str(run_dir)])
+
+    lines = capsys.readouterr().out.splitlines()
+    assert code == 0
+    assert lines == [
+        "ok: run.toml",
+        "ok: items.md",
+        "ok: repo",
+        "ok: test command",
+        "ok: agent status",
+        "ok   stop_fallback: fake-unload --all",
         "ok: timing",
     ]
 

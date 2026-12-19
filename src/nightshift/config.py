@@ -49,6 +49,8 @@ class RunConfig:
     idle_ignore: list[str] = field(default_factory=lambda: list(DEFAULT_IDLE_IGNORE))
     item_minutes: int = 0
     stop: list[str] = field(default_factory=list)
+    stop_settle_seconds: int = 60
+    stop_fallback: list[str] = field(default_factory=list)
     launch_backoff_seconds: int = 60
     max_launch_failures: int = 6
     launch_ok_codes: list[int] = field(default_factory=lambda: [0])
@@ -71,6 +73,8 @@ _AGENT_KEYS = {
     "idle_ignore",
     "item_minutes",
     "stop",
+    "stop_settle_seconds",
+    "stop_fallback",
     "launch_backoff_seconds",
     "max_launch_failures",
     "launch_ok_codes",
@@ -149,6 +153,13 @@ def load_config(run_dir: Path) -> RunConfig:
     stop = _str_list(agent, "agent", "stop", [])
     if any("{session}" in arg for arg in stop) and not session_pattern:
         raise ConfigError("'agent.stop' uses {session} but 'agent.session_pattern' is not set")
+    stop_settle_seconds = _int(agent, "agent", "stop_settle_seconds", 60)
+    if stop_settle_seconds < 0:
+        raise ConfigError("invalid value for 'agent.stop_settle_seconds': must be at least 0")
+    stop_fallback = _str_list(agent, "agent", "stop_fallback", [])
+    # The fallback runs after the session ended, so a {session} placeholder could never be filled.
+    if any("{session}" in arg for arg in stop_fallback):
+        raise ConfigError("'agent.stop_fallback' cannot use {session}: the session is already gone when it runs")
     launch_backoff_seconds = _int(agent, "agent", "launch_backoff_seconds", 60)
     max_launch_failures = _int(agent, "agent", "max_launch_failures", 6)
     if launch_backoff_seconds < 1:
@@ -184,6 +195,8 @@ def load_config(run_dir: Path) -> RunConfig:
         idle_ignore=idle_ignore,
         item_minutes=item_minutes,
         stop=stop,
+        stop_settle_seconds=stop_settle_seconds,
+        stop_fallback=stop_fallback,
         launch_backoff_seconds=launch_backoff_seconds,
         max_launch_failures=max_launch_failures,
         launch_ok_codes=launch_ok_codes,

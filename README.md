@@ -119,7 +119,7 @@ The progress file is written atomically, a temp file replaced over the old name,
 
 Every exit ends with one final `supervisor stops: <reason>` line, so a finished run always says why it stopped; an unexpected exception is logged as `supervisor stops: crashed: ...` with its traceback and re-raised.
 
-Before an unfinished exit the agent is checked once more: a fatal exit stops a still-running session (or warns when no stop command is configured) and any other exit waits until the session ends, so no agent is left running behind the supervisor.
+Before an unfinished exit the agent is checked once more: a fatal exit stops a still-running session (or warns when no stop command is configured) and any other exit waits until the session ends, so no agent is left running behind the supervisor. Every stop ask then watches HEAD plus status until they stay unchanged for `agent.stop_settle_seconds`, logging the first change and running `agent.stop_fallback` once when one is set, so a relaunch never races the writes a stopping session leaves behind.
 
 The start spec also carries the rules the agent must follow while it works; two of them say to leave nothing running (stop every process you started by its pid, bind servers to 127.0.0.1 only) and to add nothing extra (no links, credit lines or brand names the item does not ask for).
 
@@ -226,6 +226,8 @@ myrun/                  the run directory, outside the repo
 | `agent.idle_ignore` | `["*.lcov", "*.coverage", ".coverage*", ".tmp_*", "*.tmp", "tmp-*", "tmp_*", "*-tmp*", ".covtmp*", "*cov*.txt", "*.log", "*probe*"]` | untracked files matching these globs do not reset the idle clock; tracked changes always count, whatever their name |
 | `agent.item_minutes` | `0` | minutes an item may stay next before the supervisor marks it BLOCKED and moves on to the next item; 0 disables the limit |
 | `agent.stop` | `[]` | command run once to end a session when it looks stuck; empty means do nothing |
+| `agent.stop_settle_seconds` | `60` | seconds the repo must stay unchanged after `agent.stop` before the stop counts as worked |
+| `agent.stop_fallback` | `[]` | command that ends the agent for certain, for example by unloading and reloading its model; runs without `{session}`, which is rejected at load time; empty means do nothing |
 | `agent.status_retry_polls` | `10` | status polls in a row that may fail (the status command itself errors) before the session counts as ended; an unreadable status is unknown, never "stopped" |
 | `agent.launch_backoff_seconds` | `60` | seconds to wait before relaunching a failed agent start; doubles each failure up to 15 minutes; each failed start uses one of `max_sessions` |
 | `agent.max_launch_failures` | `6` | consecutive failed starts before the supervisor gives up with exit code 2 |

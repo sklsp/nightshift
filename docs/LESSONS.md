@@ -69,3 +69,7 @@ A Cline session can get stuck processing an oversized context for hours: the mod
 5. Run `nightshift supervise <run dir>` again to pick the run up where it left off.
 
 Never kill the Cline hub while doing this: other Cline sessions use it, and stopping it ends them too.
+
+## A stop that only removes the session from a list
+
+On a real run `agent.stop` deleted the stuck session from the history but the model kept generating behind it, so files changed long after the status said nothing was running; the supervisor relaunched over those late writes and raced them. How to notice it: files change while the status says nothing is running. What to set: `agent.stop_fallback`, a command that ends the agent for certain, for example a script that unloads the local model and loads it again, because a session without its model fails within a minute. Since 0.34.0 every stop ask goes through `_stop_agent`, which watches HEAD plus status until they stay unchanged for `agent.stop_settle_seconds`; it logs the first change, runs the fallback once when one is set, and gives up after ten windows with a single line so a session that keeps writing can never block the run for ever.

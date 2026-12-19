@@ -72,6 +72,8 @@ test = ["pytest"]        # test command run from the repo root; no -q here, see 
 #               # untracked files matching these globs do not reset the idle clock; [] ignores nothing
 # item_minutes = 0            # one item next this long without a commit gets BLOCKED; 0 means no limit
 # stop = []                   # optional command run once when a session looks stuck
+# stop_settle_seconds = 60    # how long the repo must stay unchanged after agent.stop
+# stop_fallback = []          # optional command that ends the agent for certain; no {session} allowed
 """
 
 _EXAMPLE_ITEMS_MD = """\
@@ -480,6 +482,14 @@ def _doctor(run_dir: Path) -> int:
             print("note stop: session_pattern matches nothing in the status output yet; "
                   "that is normal before this run's first session (the newest session is another repo's); "
                   "run doctor again after the first launch to check it")
+
+    # The fallback note never changes the exit code: a missing stop_fallback is a choice, not a problem.
+    if config.stop:
+        if not config.stop_fallback:
+            print("note stop_fallback: not set; if agent.stop only removes the session from a list, "
+                  "the agent can keep writing")
+        else:
+            print(f"ok   stop_fallback: {' '.join(config.stop_fallback)}")
 
     # Check for -q passed twice (check.test and repo pytest config addopts)
     test_args = config.test or []

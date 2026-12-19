@@ -166,3 +166,21 @@ def stop(config: RunConfig) -> None:
     else:
         command = list(config.stop)
     subprocess.run(command, cwd=config.repo, stdin=subprocess.DEVNULL)
+
+
+def stop_fallback(config: RunConfig) -> int | None:
+    """Run the configured fallback stop command once and return its exit code.
+
+    Returns None when agent.stop_fallback is empty. The session is already gone by the time this
+    runs, so no {session} substitution happens here; config.py rejects such arguments at load time.
+    A program that cannot start (OSError) prints one line to stderr and reports 127, the shell's
+    own code for a command not found.
+    """
+    if not config.stop_fallback:
+        return None
+    try:
+        result = subprocess.run(list(config.stop_fallback), cwd=config.repo, stdin=subprocess.DEVNULL)
+    except OSError as exc:
+        print(f"agent stop fallback failed to start: {exc}", file=sys.stderr)
+        return 127
+    return result.returncode
