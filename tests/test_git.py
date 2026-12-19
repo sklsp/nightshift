@@ -118,6 +118,16 @@ def test_commit_log_keeps_a_commit_with_an_empty_subject(tmp_path: Path, git_tem
     assert [subject for _, _, subject in log] == ["", "root: initial import"]
 
 
+def test_commit_log_strips_a_leading_byte_order_mark(tmp_path: Path, git_template: Path) -> None:
+    repo = _make_repo(tmp_path, git_template)
+    # the subject starts with U+FEFF; every reader must see the item prefix behind it
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "\ufeffT1: first item")
+
+    log = commit_log(repo)
+
+    assert [subject for _, _, subject in log] == ["T1: first item", "root: initial import"]
+
+
 def test_a_git_that_hangs_counts_as_failed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import subprocess
 

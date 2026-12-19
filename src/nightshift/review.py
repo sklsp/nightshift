@@ -75,6 +75,10 @@ def _block(config: RunConfig, item: Item, commit_hash: str) -> list[str]:
     after = sum(count[1] for count in per_file.values())
     lines.append(f"  tests: {before} -> {after}")
     lines.extend(f"  ! {warning}" for warning in _warnings_for(config, commit_hash, paths, per_file))
+    # the subject was read without its mark; check the raw one for a leading U+FEFF
+    raw = run_git(config.repo, "show", "-s", "--format=%s", commit_hash)
+    if raw.returncode == 0 and raw.stdout.startswith("\ufeff"):
+        lines.append("  ! subject starts with a byte-order mark (U+FEFF)")
     return lines
 
 

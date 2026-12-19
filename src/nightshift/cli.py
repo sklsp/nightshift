@@ -845,7 +845,8 @@ def _commit_dicts(repo: Path) -> list[dict[str, str]] | None:
     commits = []
     for line in result.stdout.rstrip("\n").splitlines():
         commit_hash, _, subject = line.partition(" ")
-        commits.append({"hash": commit_hash, "subject": subject})
+        # a leading U+FEFF comes off here too so the mark never hides an item prefix on screen
+        commits.append({"hash": commit_hash, "subject": subject.removeprefix("\ufeff")})
     return commits
 
 

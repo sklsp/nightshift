@@ -503,3 +503,37 @@ def test_review_tip_is_the_run_branch_when_it_exists(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert _tip(load_config(run_dir)) == "run-b"
+
+
+def test_review_counts_a_subject_behind_a_byte_order_mark_as_the_item_commit(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo, run_dir = _run_dir(tmp_path, _ONE_ITEM)
+    _commit(repo, {"src/app.py": "x = 1\n"}, "root: initial import")
+    # the subject starts with U+FEFF; it must still count as Q1's commit and gain the review warning
+    _commit(repo, {"src/app.py": "x = 1\ny = 2\nz = 3\n"}, "\ufeffQ1: first item")
+
+    code = main(["review", str(run_dir)])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out == (
+        f"Q1 first item ({_short_hash(repo, 'HEAD')})\n"
+        "  files: 1 (+2 -0)  src/app.py\n"
+        "  tests: 0 -> 0\n"
+        "  ! subject starts with a byte-order mark (U+FEFF)\n"
+    )
+
+
+def test_review_gives_no_byte_order_mark_warning_to_a_plain_subject(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo, run_dir = _run_dir(tmp_path, _ONE_ITEM)
+    _commit(repo, {"src/app.py": "x = 1\n"}, "root: initial import")
+    _commit(repo, {"src/app.py": "x = 1\ny = 2\nz = 3\n"}, "Q1: first item")
+
+    code = main(["review", str(run_dir)])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "byte-order mark" not in out

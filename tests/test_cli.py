@@ -323,7 +323,7 @@ def test_version_flag_prints_version_and_exits_zero(capsys: pytest.CaptureFixtur
     with pytest.raises(SystemExit) as excinfo:
         main(["--version"])
     assert excinfo.value.code == 0
-    assert "nightshift 0.33.0" in capsys.readouterr().out
+    assert "nightshift 0.33.1" in capsys.readouterr().out
 
 
 def test_gate_start_and_wait_via_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -1358,7 +1358,8 @@ def test_review_survives_a_console_that_cannot_show_the_subjects(
     (repo / "b.txt").write_text("one\n", encoding="utf-8")
     _git(repo, "add", ".")
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "N1: café \u2603 snowman")
-    # ...and one whose subject hides behind a byte-order mark; it matches no prefix, so review warns verbatim.
+    # ...and one whose subject hides behind a byte-order mark; since B2 strips the mark when subjects are
+    # read, review counts it as a non-prefix commit and warns about "bom note" rather than crashing on cp1252.
     (repo / "c.txt").write_text("two\n", encoding="utf-8")
     _git(repo, "add", ".")
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "\ufeffbom note")
@@ -1373,6 +1374,25 @@ def test_review_survives_a_console_that_cannot_show_the_subjects(
     assert main(["review", str(run_dir)]) == 0
     console.flush()
     text = buffer.getvalue().decode("utf-8")
-    # The matched item commit rendered its block header, and the warning quotes the BOM subject verbatim.
+    # The matched item commit rendered its block header; the BOM subject is read without its mark, so the
+    # non-item-commit warning quotes "bom note" and the cp1252 console survived it all.
     assert "N1 café \u2603 snowman (" in text
-    assert "\ufeffbom note" in text
+    assert '"bom note" does not start with the run prefix N' in text
+
+
+def test_commit_dicts_strips_a_leading_byte_order_mark(tmp_path: Path) -> None:
+    if shutil.which("git") is None:
+        pytest.skip("git not on PATH")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for args in (["init", "-q"], ["config", "user.name", "t"], ["config", "user.email", "t@t"]):
+        subprocess.run(["git", *args], cwd=repo, capture_output=True, check=True)
+    subprocess.run(
+        ["git", "commit", "-q", "--allow-empty", "-m", "\ufeffbom note"], cwd=repo, capture_output=True, check=True
+    )
+
+    commits = cli_module._commit_dicts(repo)
+
+    assert commits is not None and len(commits) == 1
+    # the mark comes off once when the subject is read; what remains is the plain text behind it
+    assert commits[0]["subject"] == "bom note"
