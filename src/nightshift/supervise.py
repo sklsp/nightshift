@@ -67,8 +67,12 @@ def gate_progress_path(run_dir: Path) -> Path:
     return run_dir / ".gate" / "progress.md"
 
 
-def _refresh_progress_copy(progress_file: Path, run_dir: Path) -> None:
-    """Copy the repo progress file into .gate so a finished run stays finished if cleanup removes it."""
+def refresh_progress_copy(progress_file: Path, run_dir: Path) -> None:
+    """Copy the repo progress file into .gate so a finished run stays finished if cleanup removes it.
+
+    finish calls this just before dropping the repo file, so the copy is complete when later readers,
+    status among them, fall back to it.
+    """
     target = gate_progress_path(run_dir)
     if not progress_file.is_file():
         return
@@ -536,7 +540,7 @@ def supervise(
                 if wait_for > 0:
                     sleep(wait_for)
                 last_poll = now()
-                _refresh_progress_copy(progress_path, run_dir)
+                refresh_progress_copy(progress_path, run_dir)
                 status = agent.is_running(config, quiet=unknown_streak > 0)
                 if status is None:
                     unknown_streak += 1

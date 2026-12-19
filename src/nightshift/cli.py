@@ -26,6 +26,7 @@ from nightshift.report import build_report, format_minutes
 from nightshift.review import build_review
 from nightshift.status import current_item_seconds
 from nightshift.supervise import (
+    gate_progress_path,
     read_supervisor_events,
     supervise,
     supervisor_lock_held,
@@ -657,7 +658,8 @@ def _finish(run_dir: Path) -> int:
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    return run_finish(config)
+    # run_dir goes along so finish can refresh the .gate copy just before removing the repo file.
+    return run_finish(config, run_dir)
 
 
 def _gate(args: argparse.Namespace) -> int:
@@ -764,13 +766,22 @@ def _status(run_dir: Path, as_json: bool = False) -> int:
         return 1
 
     progress_path = config.repo / f"PROGRESS-{config.name}.md"
-    progress = read_progress(progress_path, config.prefix)
+    copy_path = gate_progress_path(run_dir)
+    # cleanup takes the repo file away; the .gate copy finish refreshed last is what remains. The
+    # repo file wins whenever both are there, so a stale copy can never override live counts.
+    from_copy = not progress_path.is_file() and copy_path.is_file()
+    source = copy_path if from_copy else progress_path
+    progress = read_progress(source, config.prefix)
     if as_json:
-        payload = _status_payload(run_dir, config, progress, progress_path)
+        payload = _status_payload(run_dir, config, progress, source, from_copy)
         print(json.dumps(payload))
         return 0
 
-    print(f"{config.name}: {len(progress.done)}/{progress.total} done")
+    first_line = f"{config.name}: {len(progress.done)}/{progress.total} done"
+    if from_copy:
+        # the copy says whether cleanup caught a finished run or one stopped halfway
+        first_line += " (finished)" if progress.finished else " (progress file missing)"
+    print(first_line)
     if progress.blocked:
         print("blocked: " + ", ".join(f"{config.prefix}{n}" for n in progress.blocked))
     else:
@@ -779,7 +790,7 @@ def _status(run_dir: Path, as_json: bool = False) -> int:
     if progress.next_item is None:
         print("next: none")
     else:
-        title = _next_title(progress_path, config.prefix, progress.next_item)
+        title = _next_title(source, config.prefix, progress.next_item)
         suffix = f" {title}" if title else ""
         print(f"next: {config.prefix}{progress.next_item}{suffix}")
 
@@ -819,13 +830,18 @@ def _next_title(progress_path: Path, prefix: str, number: int) -> str | None:
     return None
 
 
-def _status_payload(run_dir: Path, config: RunConfig, progress: Progress, progress_path: Path) -> dict[str, object]:
-    """Build the JSON summary of one run; every key is always present."""
+def _status_payload(
+    run_dir: Path, config: RunConfig, progress: Progress, source: Path, from_copy: bool
+) -> dict[str, object]:
+    """Build the JSON summary of one run; every key is always present.
+
+    source is the file the numbers came from (the repo file, or its .gate copy); from_copy says which.
+    """
     next_item = progress.next_item
     if next_item is None:
         next_title: str | None = None
     else:
-        next_title = _next_title(progress_path, config.prefix, next_item)
+        next_title = _next_title(source, config.prefix, next_item)
     seconds = current_item_seconds(run_dir, config, progress)
     events = read_supervisor_events(run_dir)
     _running, _holder = _supervisor_state(config, run_dir)
@@ -853,6 +869,8 @@ def _status_payload(run_dir: Path, config: RunConfig, progress: Progress, progre
         "updated": None if not events else events[-1]["t"],
         # path of the hold file while it exists; null when run.hold is unset or the file is absent
         "hold": str(config.hold) if config.hold is not None and config.hold.exists() else None,
+        # true only when the numbers come from .gate/progress.md because cleanup removed the repo file
+        "from_copy": from_copy,
     }
 
 

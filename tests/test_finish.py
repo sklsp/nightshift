@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from nightshift.cli import main
 from nightshift.config import RunConfig
 from nightshift.finish import run_finish
 from nightshift.git import run_git as real_run_git
@@ -261,3 +262,54 @@ def test_finish_refuses_when_git_commit_fails(
     err = capsys.readouterr().err
     assert err == "git commit failed: fatal: simulated commit failure\n"
     assert _git(repo, "rev-parse", "HEAD") == before
+
+
+def test_finish_refreshes_the_gate_copy_before_removing_the_file(
+    tmp_path: Path, git_template: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With a run dir given, the .gate copy holds the complete progress after finish removes it."""
+    repo = _make_repo(tmp_path, git_template)
+
+    assert run_finish(_config(tmp_path), tmp_path / "run") == 0
+
+    copy = tmp_path / "run" / ".gate" / "progress.md"
+    assert not (repo / "PROGRESS-fin.md").exists()
+    assert copy.read_text(encoding="utf-8") == _TICKED
+
+
+def test_finish_then_status_reports_the_finished_run_from_the_copy(
+    tmp_path: Path, git_template: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """After finish and cleanup take the repo file away, status counts from .gate/progress.md."""
+    repo = _make_repo(tmp_path, git_template)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "run.toml").write_text(
+        f'[run]\nname = "fin"\nrepo = "{repo.as_posix()}"\nprefix = "T"\n[check]\ntest = ["true"]\n',
+        encoding="utf-8",
+    )
+
+    assert run_finish(_config(tmp_path), run_dir) == 0
+    capsys.readouterr()
+
+    assert main(["status", str(run_dir)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "fin: 2/2 done (finished)"
+
+    # --json agrees and marks the numbers as coming from the copy
+    assert main(["status", str(run_dir), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["from_copy"] is True
+    assert payload["total"] == 2
+
+
+def test_finish_without_a_run_dir_leaves_no_copy(
+    tmp_path: Path, git_template: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The run dir argument is optional; direct callers that omit it change nothing about the drop."""
+    repo = _make_repo(tmp_path, git_template)
+
+    assert run_finish(_config(tmp_path)) == 0
+
+    assert not (repo / "PROGRESS-fin.md").exists()
+    assert not (tmp_path / ".gate").exists()

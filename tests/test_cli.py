@@ -129,6 +129,74 @@ def test_status_notes_the_hold_file(tmp_path: Path, capsys: pytest.CaptureFixtur
     assert json.loads(capsys.readouterr().out)["hold"] == str(hold.resolve())
 
 
+def _write_copy(run_dir: Path, text: str) -> Path:
+    """Write .gate/progress.md in run dir and return its path."""
+    gate_dir = run_dir / ".gate"
+    gate_dir.mkdir()
+    copy = gate_dir / "progress.md"
+    copy.write_text(text, encoding="utf-8")
+    return copy
+
+
+def test_status_reads_a_finished_gate_copy(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """finish refreshes the .gate copy before cleanup takes the repo file; status still counts it."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_dir = _make_run(tmp_path, repo)
+    _write_copy(run_dir, "- [x] N1. first item\n- [x] N2. second item\n")
+
+    assert main(["status", str(run_dir)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "st: 2/2 done (finished)"
+    assert "blocked: none" in lines
+    assert "next: none" in lines
+
+    # --json carries the same numbers, marked as coming from the copy
+    assert main(["status", str(run_dir), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["from_copy"] is True
+    assert payload["total"] == 2
+    assert payload["done"] == [1, 2]
+
+
+def test_status_reads_a_half_finished_gate_copy(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A run that stopped before finishing leaves a copy; status counts it and says the file is missing."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_dir = _make_run(tmp_path, repo)
+    _write_copy(run_dir, "- [x] N1. first item\n- [ ] N2. second item\n")
+
+    assert main(["status", str(run_dir)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "st: 1/2 done (progress file missing)"
+    assert "next: N2 second item" in lines
+
+    # --json carries the same numbers and the next item, marked as coming from the copy
+    assert main(["status", str(run_dir), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["from_copy"] is True
+    assert payload["next_item"] == 2
+
+
+def test_status_prefers_the_repo_file_over_a_stale_copy(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """The repo file wins whenever both are there; a stale copy never overrides live counts."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_dir = _make_run(tmp_path, repo)
+    (repo / "PROGRESS-st.md").write_text("- [x] N1. first item\n- [ ] N2. second item\n", encoding="utf-8")
+    # a copy from an older, fully ticked version of the same run: it must be ignored entirely
+    _write_copy(run_dir, "- [x] N1. first item\n- [x] N2. second item\n- [x] N3. third item\n")
+
+    assert main(["status", str(run_dir)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "st: 1/2 done"  # no suffix: the numbers come from the repo file
+
+    assert main(["status", str(run_dir), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["from_copy"] is False
+    assert payload["total"] == 2
+
+
 def test_status_json_with_progress(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     if shutil.which("git") is None:
         pytest.skip("git not on PATH")
@@ -167,6 +235,9 @@ def test_status_json_with_progress(tmp_path: Path, capsys: pytest.CaptureFixture
         "repo_lock_run",
         "updated",
         "hold",
+        # W2: the JSON carries the same numbers as text plus from_copy, true only when they come
+        # from .gate/progress.md because cleanup removed the repo progress file
+        "from_copy",
     }
     assert payload["name"] == "st"
     assert payload["total"] == 3
@@ -211,6 +282,8 @@ def test_status_json_fresh_run(tmp_path: Path, capsys: pytest.CaptureFixture[str
         "repo_lock_run",
         "updated",
         "hold",
+        # W2: same key as every other status --json payload; false here because no repo file and no copy exist
+        "from_copy",
     }
     assert payload["name"] == "st"
     assert payload["total"] == 0
@@ -228,6 +301,8 @@ def test_status_json_fresh_run(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert payload["updated"] is None
     # run.toml sets no hold: the key is present and null
     assert payload["hold"] is None
+    # neither a repo file nor a copy exists here, so the numbers are empty and not from a copy
+    assert payload["from_copy"] is False
 
 
 def _dead_pid() -> int:
