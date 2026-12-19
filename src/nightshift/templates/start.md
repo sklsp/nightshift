@@ -41,6 +41,8 @@ $protected
 - **Tests:** every behaviour an item names gets a test that fails if the behaviour breaks. Literal expected values.
   Never delete or weaken a test from an earlier item; if a later item changes behaviour on purpose, update the test
   and say why in the commit body.
+- **Never rewrite what a test expects** unless the item says so: when an existing test fails, either the new code is
+  wrong, or the item needs a note in $progress_file.
 - **Keep the why:** when you rewrite a docstring or comment, keep any design reason in the old text: move it word for
   word into a comment. Never delete it.
 - **Notes are append-only:** BUGS.md, IDEAS.md and BLOCKED.md only grow. Add lines; never rewrite or shorten them. A real
