@@ -136,5 +136,6 @@ def commit_log(repo: Path, base: str | None = None, tip: str = "HEAD") -> list[t
     for line in result.stdout.splitlines():
         short_hash, _, rest = line.partition(" ")
         unix_time, _, subject = rest.partition(" ")  # partition: an empty subject is allowed
-        lines.append((short_hash, int(unix_time), subject))
+        # a leading U+FEFF comes off once here so the mark never hides an item prefix from any reader
+        lines.append((short_hash, int(unix_time), subject.removeprefix("\ufeff")))
     return lines

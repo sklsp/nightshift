@@ -191,8 +191,21 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _force_utf8_output() -> None:
+    """Point stdout and stderr at utf-8 with replacement errors when they support reconfigure.
+
+    A Windows console may hand us a cp1252 or gbk stream, while item subjects hold characters those codecs
+    lack; without this, review and report die mid-write. Streams without reconfigure (a test's StringIO)
+    are left alone, hence the getattr guard."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            reconfigure(encoding="utf-8", errors="replace")
+
+
 def main(argv: list[str] | None = None) -> int:
     """Parse arguments and dispatch; return the process exit code."""
+    _force_utf8_output()
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "init":
@@ -832,7 +845,8 @@ def _commit_dicts(repo: Path) -> list[dict[str, str]] | None:
     commits = []
     for line in result.stdout.rstrip("\n").splitlines():
         commit_hash, _, subject = line.partition(" ")
-        commits.append({"hash": commit_hash, "subject": subject})
+        # a leading U+FEFF comes off here too so the mark never hides an item prefix on screen
+        commits.append({"hash": commit_hash, "subject": subject.removeprefix("\ufeff")})
     return commits
 
 

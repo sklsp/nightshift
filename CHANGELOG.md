@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## [0.33.1] - 2026-12-19
+
+- console and subjects: the CLI never crashes on characters a Windows console cannot display, reconfiguring stdout to UTF-8 with errors=replace at startup; commit_log, read_commits and the status commit list strip a leading U+FEFF from every subject once when reading it, so a BOM-prefixed commit counts as its item's commit in review, report, history and commits, and review adds "subject starts with a byte-order mark (U+FEFF)" to that commit's block
+
 ## [0.33.0] - 2026-12-16
 
 - review and docs: an item commit that removes tests now warns by name ("removes test <name> from <path>", five names per file plus one "removes N more tests" line), because a count cannot see a test swapped for another, and README and docs/ARCHITECTURE.md describe the warning

@@ -97,6 +97,17 @@ def test_missing_prefix_is_reported(tmp_path: Path, git_template: Path) -> None:
     assert main(["commits", str(run_dir), "--base", root]) == 1
 
 
+def test_byte_order_mark_subject_counts_as_the_item_commit(tmp_path: Path, git_template: Path) -> None:
+    repo, run_dir = _make_run(tmp_path, git_template)
+    root = _git(repo, "rev-list", "--max-parents=0", "HEAD")
+    for number in (1, 2):
+        _commit(repo, f"T{number}: item {number}")
+    # the subject starts with U+FEFF; it is a well-formed T3 commit, not a bad one
+    _commit(repo, "\ufeffT3: item three")
+    config, items = _config_and_items(run_dir)
+    assert commit_report(config, items, base=root) == []
+
+
 def test_split_item_is_reported(tmp_path: Path, git_template: Path) -> None:
     repo, run_dir = _make_run(tmp_path, git_template)
     root = _git(repo, "rev-list", "--max-parents=0", "HEAD")

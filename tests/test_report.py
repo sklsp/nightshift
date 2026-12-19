@@ -174,6 +174,26 @@ def test_report_without_commits_says_not_committed(tmp_path: Path, capsys: pytes
     )
 
 
+def test_report_counts_a_subject_behind_a_byte_order_mark_as_the_item_commit(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo, run_dir = _run_dir(
+        tmp_path,
+        "# Items for the rep run\n\n## first item\nDo it.\n",
+        "- [ ] T1. first item\n",
+    )
+    _dated_commit(repo, "root.txt", "root\n", "2026-11-15T22:00:00", "root: initial import")
+    # the subject starts with U+FEFF; it must still count as T1's commit in the run range
+    _dated_commit(repo, "one.txt", "one\n", "2026-11-15T23:00:00", "\ufeffT1: first item")
+
+    code = main(["report", str(run_dir)])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    # the hash stands where "not committed" would be; the report must not claim T1 has no commit
+    assert f"- T1 first item: {_short_hash(repo, 'HEAD')}" in out
+
+
 def test_report_out_writes_file_instead_of_stdout(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _repo, run_dir = _run_dir(
         tmp_path,

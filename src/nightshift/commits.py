@@ -95,7 +95,8 @@ def read_commits(repo: Path, base: str) -> list[Commit]:
             continue
         head, _, body = chunk.partition("\x03")
         commit_hash, _, subject = head.partition("\x02")
-        commits.append(Commit(hash=commit_hash.strip(), subject=subject.strip(), body=body))
+        # str.strip() does not remove U+FEFF; without the extra removeprefix a byte-order mark hides the item prefix.
+        commits.append(Commit(hash=commit_hash.strip(), subject=subject.strip().removeprefix("\ufeff"), body=body))
     return commits
 
 
