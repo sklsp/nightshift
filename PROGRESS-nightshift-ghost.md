@@ -1,0 +1,3 @@
+- [x] H1. H1 two new settings (566 passed in 75.84s)
+- [ ] H2. H2 the supervisor checks that a stop worked
+- [ ] H3. H3 doctor and the docs say it

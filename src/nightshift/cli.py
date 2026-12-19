@@ -72,6 +72,8 @@ test = ["pytest"]        # test command run from the repo root; no -q here, see 
 #               # untracked files matching these globs do not reset the idle clock; [] ignores nothing
 # item_minutes = 0            # one item next this long without a commit gets BLOCKED; 0 means no limit
 # stop = []                   # optional command run once when a session looks stuck
+# stop_settle_seconds = 60    # how long the repo must stay unchanged after agent.stop
+# stop_fallback = []          # optional command that ends the agent for certain; no {session} allowed
 """
 
 _EXAMPLE_ITEMS_MD = """\

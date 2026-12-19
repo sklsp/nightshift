@@ -352,6 +352,74 @@ def test_stop_without_session_placeholder_and_no_pattern_loads(tmp_path: Path) -
     assert cfg.session_pattern == ""
 
 
+def test_stop_settings_defaults_when_absent(tmp_path: Path) -> None:
+    _write(tmp_path, MINIMAL)
+
+    cfg = load_config(tmp_path)
+
+    assert cfg.stop_settle_seconds == 60
+    assert cfg.stop_fallback == []
+
+
+def test_both_new_stop_settings_load_from_file(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        MINIMAL + '\n[agent]\nstop = ["lms", "stop"]\nstop_settle_seconds = 5\n'
+        'stop_fallback = ["lms", "unload", "--all", "and", "reload"]\n',
+    )
+
+    cfg = load_config(tmp_path)
+
+    assert cfg.stop == ["lms", "stop"]
+    assert cfg.stop_settle_seconds == 5
+    assert cfg.stop_fallback == ["lms", "unload", "--all", "and", "reload"]
+
+
+def test_stop_settle_seconds_zero_is_accepted(tmp_path: Path) -> None:
+    _write(tmp_path, MINIMAL + "\n[agent]\nstop_settle_seconds = 0\n")
+
+    cfg = load_config(tmp_path)
+
+    assert cfg.stop_settle_seconds == 0
+
+
+def test_negative_stop_settle_seconds_is_rejected(tmp_path: Path) -> None:
+    _write(tmp_path, MINIMAL + "\n[agent]\nstop_settle_seconds = -1\n")
+
+    with pytest.raises(
+        ConfigError, match=r"invalid value for 'agent\.stop_settle_seconds': must be at least 0"
+    ):
+        load_config(tmp_path)
+
+
+def test_stop_fallback_with_session_placeholder_is_rejected(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        MINIMAL + '\n[agent]\nsession_pattern = \'"id":"([^"]+)"\'\n'
+        'stop_fallback = ["lms", "history", "delete", "--session-id", "{session}"]\n',
+    )
+
+    with pytest.raises(
+        ConfigError,
+        match=r"'agent\.stop_fallback' cannot use \{session\}: the session is already gone when it runs",
+    ):
+        load_config(tmp_path)
+
+
+def test_stop_fallback_wrong_type_is_rejected(tmp_path: Path) -> None:
+    _write(tmp_path, MINIMAL + "\n[agent]\nstop_fallback = \"lms stop\"\n")
+
+    with pytest.raises(ConfigError, match=r"wrong type for 'agent\.stop_fallback'"):
+        load_config(tmp_path)
+
+
+def test_stop_settle_seconds_wrong_type_is_rejected(tmp_path: Path) -> None:
+    _write(tmp_path, MINIMAL + "\n[agent]\nstop_settle_seconds = \"60\"\n")
+
+    with pytest.raises(ConfigError, match=r"wrong type for 'agent\.stop_settle_seconds'"):
+        load_config(tmp_path)
+
+
 def test_status_retry_polls_zero_is_rejected(tmp_path: Path) -> None:
     _write(tmp_path, MINIMAL + "\n[agent]\nstatus_retry_polls = 0\n")
     with pytest.raises(ConfigError, match=r"invalid value for 'agent\.status_retry_polls'"):

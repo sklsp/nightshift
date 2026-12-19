@@ -226,6 +226,8 @@ myrun/                  the run directory, outside the repo
 | `agent.idle_ignore` | `["*.lcov", "*.coverage", ".coverage*", ".tmp_*", "*.tmp", "tmp-*", "tmp_*", "*-tmp*", ".covtmp*", "*cov*.txt", "*.log", "*probe*"]` | untracked files matching these globs do not reset the idle clock; tracked changes always count, whatever their name |
 | `agent.item_minutes` | `0` | minutes an item may stay next before the supervisor marks it BLOCKED and moves on to the next item; 0 disables the limit |
 | `agent.stop` | `[]` | command run once to end a session when it looks stuck; empty means do nothing |
+| `agent.stop_settle_seconds` | `60` | seconds the repo must stay unchanged after `agent.stop` before the stop counts as worked |
+| `agent.stop_fallback` | `[]` | command that ends the agent for certain, for example by unloading and reloading its model; runs without `{session}`, which is rejected at load time; empty means do nothing |
 | `agent.status_retry_polls` | `10` | status polls in a row that may fail (the status command itself errors) before the session counts as ended; an unreadable status is unknown, never "stopped" |
 | `agent.launch_backoff_seconds` | `60` | seconds to wait before relaunching a failed agent start; doubles each failure up to 15 minutes; each failed start uses one of `max_sessions` |
 | `agent.max_launch_failures` | `6` | consecutive failed starts before the supervisor gives up with exit code 2 |
