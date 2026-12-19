@@ -853,6 +853,7 @@ def test_stuck_without_stop_keeps_polling_until_the_item_limit_blocks(
 
 def test_item_limit_below_idle_blocks_the_item_first(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     config, run_dir = _setup(tmp_path, _UNTICKED, max_sessions=2, idle_minutes=2, item_minutes=1, stop=["fake-stop"])
+    config = replace(config, stop_settle_seconds=0)  # no watch after a stop: this test is about the two limits
     clock = Clock()
     calls = {"n": 0}
 
@@ -872,28 +873,27 @@ def test_item_limit_below_idle_blocks_the_item_first(tmp_path: Path, monkeypatch
         git_dir=no_git_dir
     )
 
-    assert code == 1
-    # The item limit (one minute) still fires first: T1 blocks at t=90, before the idle limit's stuck
-    # report lands at t=150. But each stop is now followed by a full quiet watch, so when the session
-    # finally ends T2 has had no window of its own yet -- it stays open and the run hits its
-    # two-session cap instead of resolving both items inside one session.
+    assert code == 0
+    # The item limit (one minute) fires before the idle limit (two minutes): T1 is blocked at t=90,
+    # the stuck report lands at t=150, and T2 (next since t=120) hits its own one-minute window
+    # on the poll after the stop-wait loop, so both items end up resolved.
     assert logs == [
         "item T1 blocked by the supervisor after 1 minutes",
         "agent looks stuck: no commit and no file change for 2 minutes",
-        "session 1 ended: 0/2 done, 1 blocked",
-        "launched the agent (exit 0)",
-        "agent did not start",
-        "supervisor stops: stopped after 2 sessions without finishing",
+        "item T2 blocked by the supervisor after 1 minutes",
+        "session 1 ended: 0/2 done, 2 blocked",
+        "supervisor stops: all items done",
     ]
-    # One stop from each of the item block and the stuck report; T2 never reached its window.
-    assert stops_at == [90.0, 150.0]
+    # One stop from each item block, one from the stuck report.
+    assert stops_at == [90.0, 150.0, 180.0]
     lines = (config.repo / "PROGRESS-sup.md").read_text(encoding="utf-8").splitlines()
     assert "- [ ] T1. first item BLOCKED" in lines
-    assert "- [ ] T2. second item" in lines
+    assert "- [ ] T2. second item BLOCKED" in lines
 
 
 def test_item_limit_above_idle_reports_stuck_before_blocking(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     config, run_dir = _setup(tmp_path, _UNTICKED, max_sessions=2, idle_minutes=1, item_minutes=2, stop=["fake-stop"])
+    config = replace(config, stop_settle_seconds=0)  # no watch after a stop: this test is about the two limits
     clock = Clock()
     calls = {"n": 0}
 
@@ -904,8 +904,8 @@ def test_item_limit_above_idle_reports_stuck_before_blocking(tmp_path: Path, mon
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
     monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
-    stops_at: list[float] = []
-    monkeypatch.setattr(agent_module, "stop", lambda cfg: stops_at.append(clock.t))
+    stops: list[RunConfig] = []
+    monkeypatch.setattr(agent_module, "stop", lambda cfg: stops.append(cfg))
 
     logs: list[str] = []
     code = supervise(
@@ -914,21 +914,11 @@ def test_item_limit_above_idle_reports_stuck_before_blocking(tmp_path: Path, mon
     )
 
     assert code == 1
-    # The idle limit (one minute) still reports strictly first -- the stuck line lands at t=90. But the
-    # quiet watch after its stop holds the loop until t=150, and by then T1's two-minute window (open
-    # since t=30) has run out too, so the item gets blocked right after: report first, block second.
-    assert logs == [
-        "agent looks stuck: no commit and no file change for 1 minutes",
-        "item T1 blocked by the supervisor after 2 minutes",
-        "session 1 ended: 0/2 done, 1 blocked",
-        "launched the agent (exit 0)",
-        "agent did not start",
-        "supervisor stops: stopped after 2 sessions without finishing",
-    ]
-    # One stop from the stuck report and one from blocking T1.
-    assert stops_at == [90.0, 150.0]
-    lines = (config.repo / "PROGRESS-sup.md").read_text(encoding="utf-8").splitlines()
-    assert "- [ ] T1. first item BLOCKED" in lines
+    # The idle limit (one minute) fires before the item limit (two minutes), so nothing gets blocked.
+    assert logs.count("agent looks stuck: no commit and no file change for 1 minutes") == 1
+    assert not any("blocked by the supervisor" in line for line in logs)
+    assert "BLOCKED" not in (config.repo / "PROGRESS-sup.md").read_text(encoding="utf-8")
+    assert len(stops) == 1
 
 
 def test_none_fingerprint_does_not_reset_the_idle_clock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2806,3 +2796,57 @@ def test_stop_watch_treats_an_unreadable_repo_as_quiet(tmp_path: Path, monkeypat
         (150.0, "supervisor stops: stopped after 1 sessions without finishing"),
     ]
 
+
+@pytest.mark.parametrize(("stop", "settle"), [(["fake-stop"], 0), ([], 60)])
+def test_no_stop_watch_when_it_is_off_or_there_is_no_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: list[str], settle: int
+) -> None:
+    """Settle seconds of 0 or an empty agent.stop: no extra sleep and no extra fingerprint, as before the watch."""
+    config, run_dir = _setup(tmp_path, _UNTICKED, max_sessions=1, item_minutes=1, stop=stop)
+    config = replace(config, stop_settle_seconds=settle)
+    clock = Clock()
+    polls = itertools.count(1)
+    monkeypatch.setattr(agent_module, "is_running", lambda cfg, quiet=False: next(polls) <= 4)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
+    monkeypatch.setattr(agent_module, "stop", lambda cfg: None)
+    reads: list[float] = []
+
+    def counted(repo: Path) -> str:
+        reads.append(clock.t)
+        return f"HEAD-{len(reads)}"
+
+    logs: list[str] = []
+    supervise(
+        config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append, fingerprint=counted, git_dir=no_git_dir
+    )
+
+    assert "item T1 blocked by the supervisor after 1 minutes" in logs
+    assert set(clock.sleeps) == {30}
+    assert reads == sorted(set(reads))  # never two reads at the same moment
+    assert not any("after the stop" in line or "stop_fallback" in line for line in logs)
+
+
+def test_a_fatal_exit_also_checks_that_the_stop_worked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config, run_dir = _setup(tmp_path, _UNTICKED, max_sessions=5, max_launch_failures=1, stop=["fake-stop"])
+    config = replace(config, stop_fallback=["fake-fallback"], running_pattern="RUNNING", status=["fake-status"])
+    clock = Clock()
+    monkeypatch.setattr(agent_module, "is_running", lambda cfg, quiet=False: False)
+    monkeypatch.setattr(agent_module, "status_output", lambda cfg, quiet=False: "RUNNING")
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
+    stopped: list[float] = []
+    monkeypatch.setattr(agent_module, "stop", lambda cfg: stopped.append(clock.t))
+    monkeypatch.setattr(agent_module, "stop_fallback", lambda cfg: 0)
+
+    logs: list[str] = []
+    code = supervise(
+        config, run_dir, sleep=clock.sleep, now=clock.time, log=logs.append, git_dir=no_git_dir,
+        fingerprint=lambda repo: "late write" if stopped and clock.t > stopped[0] else "quiet",
+    )
+
+    assert code == 2
+    assert logs[-4:] == [
+        "the agent still writes after the stop: HEAD moved",
+        "ran the stop fallback (exit 0)",
+        "stopped the agent session None before exiting",
+        "supervisor stops: agent cannot be launched after 1 tries",
+    ]
