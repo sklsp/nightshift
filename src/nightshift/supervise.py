@@ -21,6 +21,13 @@ An unfinished exit checks the agent once more first: a fatal exit (launch
 failures exhausted or an unexpected crash) stops a still-running session or
 warns that it may keep running, and any other unfinished exit keeps polling
 until the agent stops so no session is left behind.
+
+Every stop the supervisor asks for goes through _stop_agent(): after asking, HEAD plus status,
+filtered by agent.idle_ignore like the idle clock, must stay unchanged for agent.stop_settle_seconds
+before anything else happens. Quiet means done with no log line; the first change is logged and runs
+agent.stop_fallback once when one is configured; at most ten windows are waited so a session that
+keeps writing can never block the run for ever; an empty config.stop or stop_settle_seconds of 0
+settles right away.
 """
 
 import contextlib
@@ -408,6 +415,59 @@ def supervise(
         while _agent_running():
             sleep(config.poll_seconds)
 
+    def _stop_agent() -> None:
+        """Ask for the stop once, then check that it worked before anything else happens.
+
+        The agent can still be flushing when the stop command returns; those late writes are not new
+        work but relaunching over them would race. So after every stop ask, watch HEAD plus status --
+        taken with filter_idle_fingerprint like the idle clock -- and sleep min(10, stop_settle_seconds)
+        seconds between comparisons: when the fingerprint stays the same for stop_settle_seconds in a
+        row it is done, with no log line. A fingerprint of None counts as unchanged; without evidence
+        of movement there is nothing to wait for. The first change logs what moved and runs
+        agent.stop_fallback once (at most one fallback per call); the watch then continues from a fresh
+        fingerprint, or says so and keeps watching when none is configured. Give up after ten times
+        stop_settle_seconds in total so a session that keeps writing can never block the run for ever;
+        an empty config.stop or settle seconds of 0 disables the wait entirely, exactly as before it
+        existed. The watch only uses sleep, now and fingerprint: it never polls status.
+        """
+        agent.stop(config)
+        if not config.stop or config.stop_settle_seconds <= 0:
+            return
+
+        def watched() -> str | None:
+            fp = fingerprint(config.repo)
+            if fp is None:
+                return None
+            return filter_idle_fingerprint(fp, config.idle_ignore)
+
+        step = min(10.0, float(config.stop_settle_seconds))
+        budget = float(config.stop_settle_seconds) * 10
+        start = now()
+        last_key = watched()
+        changed_at = start
+        first_change_done = False
+        while True:
+            sleep(step)
+            key = watched()
+            if key is not None and last_key is not None and key != last_key:
+                previous = last_key
+                last_key = key
+                changed_at = now()
+                # Only the first change gets words, and the fallback runs at most once per call.
+                if not first_change_done:
+                    first_change_done = True
+                    _log_with_events(f"the agent still writes after the stop: {describe_repo_change(previous, key)}")
+                    if config.stop_fallback:
+                        code = agent.stop_fallback(config)
+                        _log_with_events(f"ran the stop fallback (exit {code})")
+                    else:
+                        _log_with_events("no stop_fallback configured; waiting until the repo is quiet")
+            elif now() - changed_at >= config.stop_settle_seconds:
+                return  # unchanged for a whole window, or git stayed unable to answer: done.
+            if now() - start >= budget:
+                _log_with_events("the repo is still changing after the stop; going on anyway")
+                return
+
     def _stop_leftover_agent() -> None:
         """One more status check before a fatal exit; stop the running session or warn about it."""
         output = agent.status_output(config, quiet=True)
@@ -415,7 +475,8 @@ def supervise(
             return
         session = agent.session_id(config, output)
         if config.stop:
-            agent.stop(config)
+            # The repo may still be flushing; a clean exit must not race the writes it leaves behind.
+            _stop_agent()
             _log_with_events(f"stopped the agent session {session} before exiting")
         else:
             _log_with_events(f"agent may still be running: session {session}")
@@ -532,7 +593,12 @@ def supervise(
                             f"item {config.prefix}{number} blocked by the supervisor after "
                             f"{config.item_minutes} minutes"
                         )
-                        agent.stop(config)
+                        # The quiet watch runs only when a stop was actually asked for: with nothing to
+                        # run there are no session writes to settle, and freezing the poll would stall
+                        # every later item; an empty config.stop settles right away instead. Its first
+                        # fingerprint is taken now, after the BLOCKED write above, so that write never
+                        # counts as activity delaying the relaunch it enables.
+                        _stop_agent()
                     elif number not in mark_failures_logged:
                         mark_failures_logged.add(number)
                         _log_with_events(
@@ -600,7 +666,9 @@ def supervise(
                         )
                         stuck_reported = True
                         if config.stop:
-                            agent.stop(config)
+                            # Settle first so the next relaunch never races the session's last writes;
+                            # the end-of-session wait below stays and only decides when to move on.
+                            _stop_agent()
                             while True:
                                 stop_status = _status()
                                 if stop_status is False or (stop_status is None and _status_gave_up()):

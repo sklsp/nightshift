@@ -872,22 +872,24 @@ def test_item_limit_below_idle_blocks_the_item_first(tmp_path: Path, monkeypatch
         git_dir=no_git_dir
     )
 
-    assert code == 0
-    # The item limit (one minute) fires before the idle limit (two minutes): T1 is blocked at t=90,
-    # the stuck report lands at t=150, and T2 (next since t=120) hits its own one-minute window
-    # on the poll after the stop-wait loop, so both items end up resolved.
+    assert code == 1
+    # The item limit (one minute) still fires first: T1 blocks at t=90, before the idle limit's stuck
+    # report lands at t=150. But each stop is now followed by a full quiet watch, so when the session
+    # finally ends T2 has had no window of its own yet -- it stays open and the run hits its
+    # two-session cap instead of resolving both items inside one session.
     assert logs == [
         "item T1 blocked by the supervisor after 1 minutes",
         "agent looks stuck: no commit and no file change for 2 minutes",
-        "item T2 blocked by the supervisor after 1 minutes",
-        "session 1 ended: 0/2 done, 2 blocked",
-        "supervisor stops: all items done",
+        "session 1 ended: 0/2 done, 1 blocked",
+        "launched the agent (exit 0)",
+        "agent did not start",
+        "supervisor stops: stopped after 2 sessions without finishing",
     ]
-    # One stop from each item block, one from the stuck report.
-    assert stops_at == [90.0, 150.0, 180.0]
+    # One stop from each of the item block and the stuck report; T2 never reached its window.
+    assert stops_at == [90.0, 150.0]
     lines = (config.repo / "PROGRESS-sup.md").read_text(encoding="utf-8").splitlines()
     assert "- [ ] T1. first item BLOCKED" in lines
-    assert "- [ ] T2. second item BLOCKED" in lines
+    assert "- [ ] T2. second item" in lines
 
 
 def test_item_limit_above_idle_reports_stuck_before_blocking(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -902,8 +904,8 @@ def test_item_limit_above_idle_reports_stuck_before_blocking(tmp_path: Path, mon
 
     monkeypatch.setattr(agent_module, "is_running", fake_is_running)
     monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
-    stops: list[RunConfig] = []
-    monkeypatch.setattr(agent_module, "stop", lambda cfg: stops.append(cfg))
+    stops_at: list[float] = []
+    monkeypatch.setattr(agent_module, "stop", lambda cfg: stops_at.append(clock.t))
 
     logs: list[str] = []
     code = supervise(
@@ -912,11 +914,21 @@ def test_item_limit_above_idle_reports_stuck_before_blocking(tmp_path: Path, mon
     )
 
     assert code == 1
-    # The idle limit (one minute) fires before the item limit (two minutes), so nothing gets blocked.
-    assert logs.count("agent looks stuck: no commit and no file change for 1 minutes") == 1
-    assert not any("blocked by the supervisor" in line for line in logs)
-    assert "BLOCKED" not in (config.repo / "PROGRESS-sup.md").read_text(encoding="utf-8")
-    assert len(stops) == 1
+    # The idle limit (one minute) still reports strictly first -- the stuck line lands at t=90. But the
+    # quiet watch after its stop holds the loop until t=150, and by then T1's two-minute window (open
+    # since t=30) has run out too, so the item gets blocked right after: report first, block second.
+    assert logs == [
+        "agent looks stuck: no commit and no file change for 1 minutes",
+        "item T1 blocked by the supervisor after 2 minutes",
+        "session 1 ended: 0/2 done, 1 blocked",
+        "launched the agent (exit 0)",
+        "agent did not start",
+        "supervisor stops: stopped after 2 sessions without finishing",
+    ]
+    # One stop from the stuck report and one from blocking T1.
+    assert stops_at == [90.0, 150.0]
+    lines = (config.repo / "PROGRESS-sup.md").read_text(encoding="utf-8").splitlines()
+    assert "- [ ] T1. first item BLOCKED" in lines
 
 
 def test_none_fingerprint_does_not_reset_the_idle_clock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2603,4 +2615,194 @@ def test_max_sessions_exit_keeps_polling_until_the_agent_stops(tmp_path: Path, m
     # The supervisor kept checking until the agent stopped before logging the final line.
     assert calls["n"] == 7
     assert logs[-1] == "supervisor stops: stopped after 2 sessions without finishing"
+
+
+# --- the quiet watch after a stop ---------------------------------------------------------
+
+
+def test_stop_watch_logs_one_change_line_and_runs_the_fallback_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config, run_dir = _setup(tmp_path, _UNTICKED, max_sessions=1, idle_minutes=1, stop=["fake-stop"])
+    config = replace(config, stop_fallback=["fake-fallback"])
+    clock = Clock()
+    calls = {"n": 0}
+
+    def fake_is_running(cfg: RunConfig, quiet: bool = False) -> bool:
+        # The session ends on the first status poll after the watch returns.
+        calls["n"] += 1
+        return calls["n"] <= 4
+
+    def scripted_fingerprint(repo: Path) -> str:
+        # Frozen until t=120, one move at t=120 and a second silent move at t=160; quiet after that.
+        if clock.t < 120:
+            return "HEAD-1"
+        if clock.t < 160:
+            return "HEAD-2"
+        return "HEAD-3"
+
+    monkeypatch.setattr(agent_module, "is_running", fake_is_running)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
+    stops_at: list[float] = []
+    fallback_calls: list[RunConfig] = []
+    monkeypatch.setattr(agent_module, "stop", lambda cfg: stops_at.append(clock.t))
+    def fake_stop_fallback(cfg: RunConfig) -> int:
+        fallback_calls.append(cfg)
+        return 3
+
+    monkeypatch.setattr(agent_module, "stop_fallback", fake_stop_fallback)
+
+    stamped: list[tuple[float, str]] = []
+    code = supervise(
+        config, run_dir, sleep=clock.sleep, now=clock.time, log=lambda m: stamped.append((clock.t, m)),
+        fingerprint=scripted_fingerprint, git_dir=no_git_dir
+    )
+
+    assert code == 1
+    # The idle limit stops the session at t=90; the watch samples every ten seconds. The first change
+    # (t=120) gets its one line and runs agent.stop_fallback once with exit code 3; the second change
+    # (t=160) logs nothing more, and a full quiet window after it ends the watch silently at t=220.
+    # One last status poll thirty seconds later closes the session at t=250.
+    assert stops_at == [90.0]
+    assert fallback_calls == [config]
+    assert stamped == [
+        (90.0, "agent looks stuck: no commit and no file change for 1 minutes"),
+        (120.0, "the agent still writes after the stop: HEAD moved"),
+        (120.0, "ran the stop fallback (exit 3)"),
+        (250.0, "session 1 ended: 0/2 done, 0 blocked"),
+        (250.0, "supervisor stops: stopped after 1 sessions without finishing"),
+    ]
+
+
+def test_stop_watch_without_a_fallback_says_so_and_keeps_watching(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config, run_dir = _setup(tmp_path, _UNTICKED, max_sessions=1, idle_minutes=1, stop=["fake-stop"])
+    clock = Clock()
+    calls = {"n": 0}
+
+    def fake_is_running(cfg: RunConfig, quiet: bool = False) -> bool:
+        calls["n"] += 1
+        return calls["n"] <= 4
+
+    def scripted_fingerprint(repo: Path) -> str:
+        # Frozen until t=120, then one move and quiet for the rest of the run.
+        return "HEAD-1" if clock.t < 120 else "HEAD-2"
+
+    monkeypatch.setattr(agent_module, "is_running", fake_is_running)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
+    monkeypatch.setattr(agent_module, "stop", lambda cfg: None)
+    fallback_calls: list[RunConfig] = []
+    def fake_stop_fallback(cfg: RunConfig) -> int:
+        fallback_calls.append(cfg)
+        return 3
+
+    monkeypatch.setattr(agent_module, "stop_fallback", fake_stop_fallback)
+
+    stamped: list[tuple[float, str]] = []
+    code = supervise(
+        config, run_dir, sleep=clock.sleep, now=clock.time, log=lambda m: stamped.append((clock.t, m)),
+        fingerprint=scripted_fingerprint, git_dir=no_git_dir
+    )
+
+    assert code == 1
+    # With no stop_fallback configured the change still gets its one line, followed by the notice that
+    # there is nothing to run; the watch then keeps going and ends silently after one quiet window
+    # (t=120 + 60 = t=180), and one last status poll closes the session at t=210. The empty config
+    # means agent.stop_fallback is never called.
+    assert fallback_calls == []
+    assert stamped == [
+        (90.0, "agent looks stuck: no commit and no file change for 1 minutes"),
+        (120.0, "the agent still writes after the stop: HEAD moved"),
+        (120.0, "no stop_fallback configured; waiting until the repo is quiet"),
+        (210.0, "session 1 ended: 0/2 done, 0 blocked"),
+        (210.0, "supervisor stops: stopped after 1 sessions without finishing"),
+    ]
+
+
+def test_stop_watch_gives_up_after_ten_windows_when_the_repo_never_settles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config, run_dir = _setup(tmp_path, _UNTICKED, max_sessions=1, idle_minutes=1, stop=["fake-stop"])
+    config = replace(config, stop_fallback=["fake-fallback"])
+    clock = Clock()
+    calls = {"n": 0}
+    counter = itertools.count(1)
+
+    def fake_is_running(cfg: RunConfig, quiet: bool = False) -> bool:
+        calls["n"] += 1
+        return calls["n"] <= 4
+
+    def scripted_fingerprint(repo: Path) -> str:
+        # Frozen until t=100, then a different fingerprint on every single read.
+        if clock.t < 100:
+            return "HEAD-1"
+        return f"WIP-{next(counter)}"
+
+    monkeypatch.setattr(agent_module, "is_running", fake_is_running)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
+    stops_at: list[float] = []
+    fallback_calls: list[RunConfig] = []
+    monkeypatch.setattr(agent_module, "stop", lambda cfg: stops_at.append(clock.t))
+    def fake_stop_fallback(cfg: RunConfig) -> int:
+        fallback_calls.append(cfg)
+        return 3
+
+    monkeypatch.setattr(agent_module, "stop_fallback", fake_stop_fallback)
+
+    stamped: list[tuple[float, str]] = []
+    code = supervise(
+        config, run_dir, sleep=clock.sleep, now=clock.time, log=lambda m: stamped.append((clock.t, m)),
+        fingerprint=scripted_fingerprint, git_dir=no_git_dir
+    )
+
+    assert code == 1
+    # The stop lands at t=90 and every ten-second sample differs from the last, so no window ever
+    # completes. The first change (t=100) logs once and runs the fallback once; after a total of
+    # ten windows (600 seconds) the watch gives up with its one line at t=690, and one last status
+    # poll closes the run at t=720.
+    assert stops_at == [90.0]
+    assert len(fallback_calls) == 1  # never again, however many changes follow
+    assert stamped == [
+        (90.0, "agent looks stuck: no commit and no file change for 1 minutes"),
+        (100.0, "the agent still writes after the stop: HEAD moved"),
+        (100.0, "ran the stop fallback (exit 3)"),
+        (690.0, "the repo is still changing after the stop; going on anyway"),
+        (720.0, "session 1 ended: 0/2 done, 0 blocked"),
+        (720.0, "supervisor stops: stopped after 1 sessions without finishing"),
+    ]
+
+
+def test_stop_watch_treats_an_unreadable_repo_as_quiet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config, run_dir = _setup(
+        tmp_path, _UNTICKED, max_sessions=1, idle_minutes=60, item_minutes=1, stop=["fake-stop"]
+    )
+    clock = Clock()
+    calls = {"n": 0}
+
+    def fake_is_running(cfg: RunConfig, quiet: bool = False) -> bool:
+        calls["n"] += 1
+        return calls["n"] <= 4
+
+    monkeypatch.setattr(agent_module, "is_running", fake_is_running)
+    monkeypatch.setattr(agent_module, "launch", lambda cfg, message, run_dir=None: 0)
+    stops_at: list[float] = []
+    monkeypatch.setattr(agent_module, "stop", lambda cfg: stops_at.append(clock.t))
+
+    stamped: list[tuple[float, str]] = []
+    code = supervise(
+        config, run_dir, sleep=clock.sleep, now=clock.time, log=lambda m: stamped.append((clock.t, m)),
+        fingerprint=no_fingerprint, git_dir=no_git_dir
+    )
+
+    assert code == 1
+    # The item limit blocks T1 at t=90 (its window opened on the first poll at t=30). During the watch
+    # git stays unable to answer: a None fingerprint counts as unchanged, so without evidence of
+    # movement there is nothing to wait for -- one silent settle window and the watch returns at 150.
+    assert stops_at == [90.0]
+    assert stamped == [
+        (90.0, "item T1 blocked by the supervisor after 1 minutes"),
+        (150.0, "session 1 ended: 0/2 done, 1 blocked"),
+        (150.0, "supervisor stops: stopped after 1 sessions without finishing"),
+    ]
 
